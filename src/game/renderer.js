@@ -2,7 +2,9 @@ import { hash } from './util.js';
 import { rhythm } from './rhythm.js';
 import { LINE_COLS, WALK_R } from './metro.js';
 import { N, T, TERRAIN } from './world.js';
-import { SVC_FLAGS, getSeason, spriteBudget, buildingSprite, parkSprite, zoneSprite, terrainSprite, treeSprite, roadSprite, serviceSprite, mip, bridgeUnder, bridgeTop } from './sprites.js';
+import { useSeason } from './sprites.js';
+import { TileFx, SFX, tileSeason, seasonIdx, catOf } from './tilefx.js';
+import { SVC_FLAGS, getSeason, spriteBudget, buildingSprite, parkSprite, zoneSprite, terrainSprite, treeSprite, roadSprite, serviceSprite, mip, bridgeUnder, bridgeTop, tilePack, tileAverage } from './sprites.js';
 import { tint } from './util.js';
 import { BT } from './buildings.js';
 import { drawConstruction, siteBox } from './construction.js';
@@ -56,6 +58,7 @@ export class Renderer {
     this.cv = canvas; this.ctx = createContext(canvas); this.game = game; this.engine = this.ctx.engine;
     this.dpr = 1; this.W = 0; this.H = 0;
     this.rain = null; this.glow = null; this.foam = []; this.shore = null; this.dist = null; this.shoreFor = null; this.wtex = []; this.shim = null; this.gc = null; this.gc2 = null;
+    this.fx = new TileFx(this);                    // 0.9.2: fades for changes on the map, seasons tile by tile, bulldozing
     this.resize();
   }
   resize() {
@@ -122,6 +125,7 @@ export class Renderer {
       const X = (x - y) * 32 * z + cx, Y = (x + y) * 16 * z + cy;
       if (X < -mX * 3 || X > W + mX * 3 || Y < top || Y > H + 200 * z) continue;
       const k = w.kind[i]; let sp = null;
+      if (SFX.active) useSeason(tileSeason(i, catOf(k)));
       if (k === T.EMPTY && w.tree[i]) sp = treeSprite(w.tree[i], mode);
       else if ((k === T.RES || k === T.COM || k === T.IND) && w.level[i] && !g.sites.has(i)) sp = buildingSprite(k, w.level[i], (w.variant[i] & 63), mode, g.sim.pw[i] === 1, w.shore[i]);
       else if (k === T.PARK) sp = parkSprite(w.variant[i] % 4, mode);
@@ -130,11 +134,21 @@ export class Renderer {
       const keep = cut - top0; if (keep <= 2) continue;
       ctx.drawMirror(sp.c, 0, 0, sp.c.width, sp.c.height * keep / hh, X - sp.ox * z, 2 * mirror - cut, ww, keep, a, 0, tint[0], tint[1], tint[2]);
     }
+    useSeason(SFX.to);
   }
   draw(t) {
     if (!this.rain) this.rain = this.game.ambient.drops;
-    const g = this.game, w = g.world, ctx = this.ctx, z = g.cam.zoom, mode = g.mode, W = this.W, H = this.H;
+    const g = this.game, w = g.world, ctx = this.ctx, z = g.cam.zoom, W = this.W, H = this.H;
+    // 0.9.1: draw in the light that is on screen. When the game's light changes, this frame is still drawn in the old
+    // light and copied (lightFade below), then the new light fades in under the copy instead of cutting.
+    if (this.shownFor !== w || this.shownMode === undefined) { this.shownFor = w; this.shownMode = g.mode; this.xf = null; this.lw = null; }
+    const mode = this.shownMode;
+    if (this.fx.world !== w) this.fx.reset(w);
+    this.fx.prune(performance.now()); useSeason(SFX.to);
+    const busy = this.fx.busy();                    // fading, bulldozing or a change of season under way: no still view
+    if (this.fxWasBusy && !busy) this.layerKey = null; this.fxWasBusy = busy;
     if (ctx.begin) ctx.begin();
+    if (ctx.setTint) ctx.setTint(mode);                // 0.9.8: daytime pictures standing in for this light are tinted on the GPU
     // new pictures: a little per frame while the map moves, more when it is still (see spriteBudget in sprites.js)
     const camKey = `${g.cam.x | 0},${g.cam.y | 0},${g.cam.zoom}`;
     if (camKey !== this.camKey) { this.camKey = camKey; this.stillF = 0; } else this.stillF = (this.stillF || 0) + 1;
@@ -180,14 +194,16 @@ export class Renderer {
     if (zd <= FAR && !g.overlay && !this.noCity) { this.city = this.city || new CityCache(this); farOk = this.city.update(g, mode); }
     const groundPass = () => {
     if (zd <= 0.7 && this.updateGround(w, mode)) this.drawGroundCache(ctx, z, cx, cy, zd);   // zoomed out: the whole ground is one cached image
-    else for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    else { this.fx.beginGround(mode); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
       const X = sx(x, y), Y = sy(x, y);
       if (X < -mX || X > W + mX || Y < -34 * z || Y > H) continue;
       this.groundTile(ctx, w, x, y, X, Y, z, mode, lvl);
+      { const i = y * N + x; this.fx.gnd(i, this.gK, this.gS1, this.gS2); if (this.fx.gGhosts.size) this.fx.drawGround(ctx, i, X, Y, z, lvl); }   // 0.9.2: the old ground fades out
       if (this.wet > 0.03 && w.kind[y * N + x] === T.ROAD && w.terrain[y * N + x] !== TERRAIN.WATER) { ctx.globalAlpha = this.wet; ctx.drawImage(this.wetSprite(mode), X - 32 * z, Y, 64 * z, 32 * z); ctx.globalAlpha = 1; }
       const zb = this.zebra ? this.zebra[y * N + x] : 0;
       if (zb) for (let s2 = 0; s2 < 4; s2++) if (zb & (1 << s2)) ctx.drawImage(this.zebraSprite(s2, mode), X - 32 * z, Y, 64 * z, 32 * z);
-    }
+    } }
+    useSeason(SFX.to);
     };
     if (!farOk && zd > 0.7) this.zebraScan(g, w);
     // Still view (0.8.3): when the camera hasn't moved for a few frames, the ground and everything that doesn't move are
@@ -195,7 +211,7 @@ export class Renderer {
     // building sites, traffic lights, fires, flags) are drawn live, each followed by whatever stands in front of it.
     // The layer is redrawn when anything in view changes (see viewSig). Moving the map uses the normal drawing.
     let layer = false, rebuild = false;
-    if (!farOk && ctx.layerBegin && this.stillF > 6 && !g.preview && !this.noLayer) {
+    if (!farOk && ctx.layerBegin && this.stillF > 6 && !g.preview && !this.noLayer && !busy) {
       const key = this.viewSig(g, w, z, cx, cy, mode, zd, hi, lvl, W, H, top, mX);
       layer = true;
       // A busy city changes something in view every few frames (a building grows, a badge, a traffic pass), and each
@@ -225,40 +241,55 @@ export class Renderer {
     const L = rebuild;                               // building the layer: draw only what stands still, note what moves
     const live = L ? (this.layerLive = new Map()) : null, addLive = (i, item) => { (live.get(i) || live.set(i, []).get(i)).push(item); };
     if (L) this.layerMiss = false;
-    const objectPass = () => { for (let s = 0; s < 2 * N - 1; s++) {
+    const fx = this.fx;
+    const objectPass = () => { fx.beginPass(mode, hi); for (let s = 0; s < 2 * N - 1; s++) {
       const Yd = s * 16 * z + cy; if (Yd < top || Yd > H + 360 * z) continue;           // the whole diagonal is off screen (tall buildings below the edge still reach up into it)
       const xa = Math.max(Math.max(0, s - N + 1), Math.floor((s + (-mX * 3 - cx) / (32 * z)) / 2)), xb = Math.min(Math.min(s, N - 1), Math.ceil((s + (W + mX * 3 - cx) / (32 * z)) / 2));
       for (let x = xa; x <= xb; x++) {
         const y = s - x, X = sx(x, y), Y = sy(x, y);
         if (X < -mX * 3 || X > W + mX * 3 || Y < top) continue;
         const i = y * N + x, k = w.kind[i];
+        if (SFX.active) useSeason(tileSeason(seasonIdx(w, i), catOf(k)));   // 0.9.2: each tile in its own season while it changes
+        let ob = -2;                                       // what stands here for TileFx (-2: not looked at, -3: not ready)
         if (Y > H + 60 * z) {                              // 0.8.7: standing below the bottom edge, only a tall building's upper part can show
           this.lowTall(g, w, ctx, x, y, X, Y, z, mode, lvl, hi, sx, sy, H);
           continue;
         }
         if (k === T.EMPTY && w.tree[i]) {
-          const sp = mip(treeSprite(w.tree[i], mode), lvl), rainK = g.ambient.weather.k, sw = z < 0.6 ? 0 : Math.sin(t * (1.3 + rainK * 1.2) + x * 0.7 + y * 1.3) * (0.022 + rainK * 0.03) * (0.6 + wind * 0.5);
-          if (!sp) { this.layerMiss = true; }
-          else if (z >= 0.6 && !L) { ctx.save(); ctx.translate(X, Y + 16 * z); ctx.rotate(sw); ctx.drawImage(sp.c, -sp.ox * z, -sp.oy * z - 16 * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.restore(); }
-          else ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);   // too small to see the sway
+          const tb = treeSprite(w.tree[i], mode), sp = mip(tb, lvl), rainK = g.ambient.weather.k, sw = z < 0.6 ? 0 : Math.sin(t * (1.3 + rainK * 1.2) + x * 0.7 + y * 1.3) * (0.022 + rainK * 0.03) * (0.6 + wind * 0.5);
+          if (!sp) { this.layerMiss = true; ob = -3; }
+          else {
+            ob = 0; const fa = fx.obj(i, 1 | (w.tree[i] << 3) | ((SFX.active ? tileSeason(i, 1) : SFX.to) << 12), tb, x, y); ctx.globalAlpha = fa;
+            if (z >= 0.6 && !L) { ctx.save(); ctx.translate(X, Y + 16 * z); ctx.rotate(sw); ctx.drawImage(sp.c, -sp.ox * z, -sp.oy * z - 16 * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.restore(); }
+            else ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);   // too small to see the sway
+            ctx.globalAlpha = 1;
+          }
         }
-        else if (k === T.PARK) { const sp = mip(parkSprite(w.variant[i] % 4, mode), lvl), site = g.sites.get(i); if (!sp) { this.layerMiss = true; } else if (site && L) addLive(i, 'site'); else if (site) drawConstruction(ctx, site, X, Y, z, mode, t, sp, null); else ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); }
+        else if (k === T.PARK) {
+          const pb = parkSprite(w.variant[i] % 4, mode), sp = mip(pb, lvl), site = g.sites.get(i);
+          if (!sp) { this.layerMiss = true; ob = -3; }
+          else if (site) { ob = 0; fx.obj(i, 5, null, x, y); if (L) addLive(i, 'site'); else drawConstruction(ctx, site, X, Y, z, mode, t, sp, null); }
+          else { ob = 0; const fa = fx.obj(i, 2 | ((w.variant[i] % 4) << 3) | ((SFX.active ? tileSeason(i, 1) : SFX.to) << 12), pb, x, y); ctx.globalAlpha = fa; ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.globalAlpha = 1; }
+        }
         else if ((k === T.RES || k === T.COM || k === T.IND) && w.level[i]) {
           const emp = g.sim.aband[i];                       // standing empty (0.8.6): dark windows, no smoke or signs, a boarded-up badge
-          const shr = w.shore[i], sp = mip(buildingSprite(k, w.level[i], (w.variant[i] & 63), mode, !emp && g.sim.pw[i] === 1 && (mode !== 2 || hash(x, y, 17) < this.litOf(k, w.level[i])), shr, hi), lvl);
+          const shr = w.shore[i], bb0 = buildingSprite(k, w.level[i], (w.variant[i] & 63), mode, !emp && g.sim.pw[i] === 1 && (mode !== 2 || hash(x, y, 17) < this.litOf(k, w.level[i])), shr, hi), sp = mip(bb0, lvl);
           const site = g.sites.get(i), lv = w.level[i];
           if (mode === 2 && ctx.gpu && !g.fast && g.sim.pw[i] === 1 && !site && !emp) {
             const r = (40 + lv * 10) * z; ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.2 + lv * 0.03;
             ctx.drawImage(this.poolSprite(), X - r, Y + 16 * z - r * 0.5, r * 2, r); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
           }
-          if (!sp) { this.layerMiss = true; }
-          else if (site && L) addLive(i, 'site');
-          else if (site) { const so = site.from > 0 ? mip(buildingSprite(k, site.from, (site.pv & 63), mode, g.sim.pw[i] === 1, shr), lvl) : null; drawConstruction(ctx, site, X, Y, z, mode, t, sp, so); }
-          else ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);
+          if (!sp) { this.layerMiss = true; ob = -3; }
+          else if (site) { ob = 0; fx.obj(i, 5, null, x, y); if (L) addLive(i, 'site'); else { const so = site.from > 0 ? mip(buildingSprite(k, site.from, (site.pv & 63), mode, g.sim.pw[i] === 1, shr), lvl) : null; drawConstruction(ctx, site, X, Y, z, mode, t, sp, so); } }
+          else {                                            // 0.9.2: what it is, without the lights that come and go after dark
+            const farm = k === T.IND && ((w.variant[i] >> 4) & 3) === 1, se = SFX.active ? tileSeason(i, 2) : SFX.to;
+            ob = 0; const fa = fx.obj(i, 3 | (k << 3) | (lv << 6) | ((w.variant[i] & 63) << 9) | ((shr & 3) << 15) | ((g.sim.pw[i] === 1 ? 1 : 0) << 17) | ((emp ? 1 : 0) << 18) | ((farm ? se : se === 2 ? 2 : 0) << 19), bb0, x, y);
+            ctx.globalAlpha = fa; ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.globalAlpha = 1;
+          }
           if (!site && !emp) {
-            const sm = shr ? WF_SMOKE[`${shr}${k}${lv}`] : SMOKE[`${k}${lv}`];
+            const sm = bb0 && bb0.pack ? bb0.smoke : shr ? WF_SMOKE[`${shr}${k}${lv}`] : SMOKE[`${k}${lv}`];   // 0.9.5: rendered pictures carry their own chimneys
             if (sm && (k !== T.IND || g.sim.pw[i]) && (k !== T.RES || ((mode >= 1 || getSeason() === 2) && hash(x, y, 9) > 0.35))) smokeList.push([sm, X, Y, hash(x, y, 4)]);
-            if (k === T.COM && mode === 2 && g.sim.pw[i]) neon.push([X, Y + 16 * z, lv, x, y]);
+            if (k === T.COM && mode === 2 && g.sim.pw[i] && !(bb0 && bb0.pack)) neon.push([X, Y + 16 * z, lv, x, y]);   // rendered shops have their own lit signs
           }
           if (site) { /* no status badges while building */ }
           else if (emp) badges.push([X, Y + 16 * z - BADGE_H[lv] * z, 'empty']);
@@ -276,11 +307,14 @@ export class Renderer {
           if (last) {
             const ax = x - dx, ay = y - dy, AX = sx(ax, ay), AY = sy(ax, ay), sp = mip(serviceSprite(bt, mode, def.power ? true : g.sim.pw[ay * N + ax] === 1, def.reach ? w.variant[ay * N + ax] : 0, hi), lvl);
             const site = g.sites.get(ay * N + ax);
-            if (!sp) { this.layerMiss = true; }
-            else if (site && L) addLive(i, 'site');
-            else if (site) drawConstruction(ctx, site, AX, AY, z, mode, t, sp, null);
-            else if (!multi) ctx.drawImage(sp.c, AX - sp.ox * z, AY - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);
-            if (!site) { const sm = SMOKE['s' + bt]; if (sm && (def.power || bt === 16 || g.sim.pw[ay * N + ax] === 1)) smokeList.push([sm, AX, AY, hash(ax, ay, 4)]); }
+            if (!sp) { this.layerMiss = true; ob = -3; }
+            else if (site) { ob = 0; fx.obj(i, 5, null, ax, ay); if (L) addLive(i, 'site'); else drawConstruction(ctx, site, AX, AY, z, mode, t, sp, null); }
+            else {
+              const a = ay * N + ax, se = SFX.active ? tileSeason(a, 2) : SFX.to;
+              ob = 0; const fa = fx.obj(i, 4 | ((bt & 255) << 3) | ((def.power || g.sim.pw[a] === 1 ? 1 : 0) << 11) | ((def.reach ? w.variant[a] & 63 : 0) << 12) | (se << 18), serviceSprite(bt, mode, def.power ? true : g.sim.pw[a] === 1, def.reach ? w.variant[a] : 0, hi), ax, ay);
+              if (!multi) { ctx.globalAlpha = fa; ctx.drawImage(sp.c, AX - sp.ox * z, AY - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.globalAlpha = 1; }
+            }
+            if (!site) { const sm = sp && sp.pack ? sp.smoke : SMOKE['s' + bt]; if (sm && (def.power || bt === 16 || g.sim.pw[ay * N + ax] === 1)) smokeList.push([sm, AX, AY, hash(ax, ay, 4)]); }
             if (L && ((!site && SVC_FLAGS[bt] && z >= 0.4) || bt === 2)) addLive(i, 'svcLive');
             else if (!site && SVC_FLAGS[bt] && z >= 0.4) for (const f of SVC_FLAGS[bt]) this.flag(ctx, sx(ax + f[0], ay + f[1]), sy(ax + f[0], ay + f[1], f[2]), z, t, mode, f[3], g.fast, hash(ax, ay, f[0] * 7));
             if (!L && bt === 2 && (!site || site.t / site.dur > 0.93)) this.blades(ctx, sx(ax + 0.5, ay + 0.5), sy(ax + 0.5, ay + 0.5, 74), z, t, mode);
@@ -315,9 +349,13 @@ export class Renderer {
         if (z >= 0.45 && w.wire[i] === 1) this.pole(ctx, w, x, y, X, Y, z, mode);
         const sb = shipB.size ? shipB.get(i) : null;
         if (sb && !L) for (const sh of sb) this.ship(ctx, sh, w, z, cx, cy, t, mode);
-        if (!L) for (let jj = bh[y * N + x]; jj >= 0; jj = bn[jj]) { const c = cars[jj]; if (c.ped) { if (z >= 0.5) this.person(ctx, c, z, cx, cy, mode, t); } else if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.car(ctx, c, z, cx, cy, mode); }
+        // 0.9.2: nothing standing here (or only part of a bigger building): note it, so a change shows as a fade
+        if (ob === -2 && !(k === T.SVC)) fx.obj(i, 0, null, x, y);
+        if (fx.ghosts.size) fx.drawGhost(ctx, i, z, lvl, sx, sy);
+        if (fx.demos.size) { const de = fx.demos.get(i); if (de) this.demolition(ctx, de, z, lvl, sx, sy, mode, t, i); }
+        if (!L) for (let jj = bh[y * N + x]; jj >= 0; jj = bn[jj]) { const c = cars[jj]; if (c.ped) { if (z >= 0.5) this.person(ctx, c, z, cx, cy, mode, t); } else if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.carF(ctx, c, z, cx, cy, mode); }
       }
-    } };
+    } useSeason(SFX.to); };
     if (farOk) this.farLive(g, w, ctx, z, cx, cy, t, mode, lvl, badges, cars, bh, bn, shipB, top);
     else if (layer) {
       if (rebuild && ctx.layerBegin()) {
@@ -334,6 +372,7 @@ export class Renderer {
     if (z >= 0.45 && !g.fast && g.ships) this.gulls(ctx, g, z, cx, cy, t, mode);
     if (g.disasters.tornado) this.tornado(ctx, g.disasters.tornado, z, cx, cy, t, mode);
     if (g.disasters.ufo) this.ufo(ctx, g.disasters.ufo, z, cx, cy, t, mode);
+    this.lightFade(ctx, g, z, cx, cy);
     if (g.overlay) this.overlay(ctx, g, z, cx, cy);
     for (const b of badges) this.badge(ctx, b[0], b[1] - Math.sin(t * 3 + b[0]) * 1.5 * z, z, b[2]);
     if (g.sel) this.selection(ctx, g.sel, z, cx, cy, t);
@@ -353,11 +392,11 @@ export class Renderer {
     this.vignette(ctx, mode);
     { // the water for the coming light, a few rows a frame, so it switches together with the land instead of a moment later
       const nl = g.nextLight && g.nextLight();
-      if (nl && nl.in < 20 && nl.mode !== mode && this.wtex && this.wtex[mode] && !this.wtex[nl.mode] && this.waterRegions && this.waterRegions.length) this.waterTex(nl.mode);
+      if (nl && nl.in < 20 * Math.max(1, g.speed || 1) && nl.mode !== mode && this.wtex && this.wtex[mode] && !this.wtex[nl.mode] && this.waterRegions && this.waterRegions.length) this.waterTex(nl.mode);
     }
-    if (still || this.stillF > 3) {                     // get pictures ready; shortly before the light changes, for the coming light
+    if (still || this.stillF > 3 || (g.nextLight && g.nextLight())) {      // 0.9.8: also while the map moves, shortly before a change; get pictures ready; shortly before the light changes, for the coming light
       const nl = g.nextLight && g.nextLight();
-      if (nl && nl.in < 24 && nl.mode !== mode && this.warmDone === `${mode},${lvl}`) this.warm(g, w, nl.mode, lvl, z, true);
+      if (nl && nl.in < 24 * Math.max(1, g.speed || 1) && nl.mode !== mode && (this.warmDone === `${mode},${lvl}` || !still)) this.warm(g, w, nl.mode, lvl, z, true);
       else if (still) this.warm(g, w, mode, lvl, z);
     }
     if (ctx.end) ctx.end();
@@ -366,7 +405,7 @@ export class Renderer {
   // so that dragging the map later shows them at once instead of making them mid-drag.
   warm(g, w, mode, lvl, z, ahead) {
     const t0 = performance.now(), W = this.W, H = this.H, cx = g.cam.x, cy = g.cam.y, ctx = this.ctx;
-    if (ahead) spriteBudget.left = Math.max(spriteBudget.left, 4);      // the coming light: a few pictures every frame
+    if (ahead) spriteBudget.left = Math.max(spriteBudget.left, this.stillF > 6 ? 4 : 2);      // the coming light: a few pictures every frame
     const inv = (X, Y) => { const u = (X - cx) / (32 * z), v = (Y - cy) / (16 * z); return [(u + v) / 2, (v - u) / 2]; };
     const cs = [inv(-W * 0.6, -H * 0.6), inv(W * 1.6, -H * 0.6), inv(-W * 0.6, H * 1.6), inv(W * 1.6, H * 1.6)];
     const x0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[0])))), x1 = Math.min(N - 1, Math.ceil(Math.max(...cs.map((c) => c[0]))));
@@ -443,8 +482,10 @@ export class Renderer {
         } else if (it === 'sig') { this.signal(ctx, x, y, X, Y, z, g.clock, mode, greenShare(w, x, y)); grow(X - 32 * z, Y - 34 * z, X + 32 * z, Y + 32 * z); }
         else if (it === 'svcLive') {
           const bty = w.bt[i], def = BT[bty], dx = w.bo[i] & 3, dy = w.bo[i] >> 2, ax = x - dx, ay = y - dy, site = g.sites.get(ay * N + ax);
-          if (!site && SVC_FLAGS[bty] && z >= 0.4) for (const f of SVC_FLAGS[bty]) this.flag(ctx, sx(ax + f[0], ay + f[1]), sy(ax + f[0], ay + f[1], f[2]), z, t, mode, f[3], g.fast, hash(ax, ay, f[0] * 7));
-          if (bty === 2 && (!site || site.t / site.dur > 0.93)) this.blades(ctx, sx(ax + 0.5, ay + 0.5), sy(ax + 0.5, ay + 0.5, 74), z, t, mode);
+          // 0.9.2: the box grows around flags and blades too, so buildings standing in front are drawn again over them
+          // (before, flags showed through the building in front whenever the view was still)
+          if (!site && SVC_FLAGS[bty] && z >= 0.4) for (const f of SVC_FLAGS[bty]) { const FX = sx(ax + f[0], ay + f[1]), FY = sy(ax + f[0], ay + f[1], f[2]); this.flag(ctx, FX, FY, z, t, mode, f[3], g.fast, hash(ax, ay, f[0] * 7)); grow(FX - 1 * z, FY - 3 * z, FX + 12 * z, FY + 10 * z); }
+          if (bty === 2 && (!site || site.t / site.dur > 0.93)) { const BX = sx(ax + 0.5, ay + 0.5), BY = sy(ax + 0.5, ay + 0.5, 74); this.blades(ctx, BX, BY, z, t, mode); grow(BX - 27 * z, BY - 25 * z, BX + 27 * z, BY + 25 * z); }
         }
       }
       const fire = g.disasters.fires.get(i);
@@ -454,7 +495,7 @@ export class Renderer {
       for (let jj = bh[i]; jj >= 0; jj = bn[jj]) {
         const c = cars[jj];
         if (c.ped) { if (z < 0.5) continue; this.person(ctx, c, z, cx, cy, mode, t); }
-        else if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.car(ctx, c, z, cx, cy, mode);
+        else if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.carF(ctx, c, z, cx, cy, mode);
         const CX = (c.px - c.py) * 32 * z + cx, CY = (c.px + c.py) * 16 * z + cy, r = mode !== 0 && !c.ped ? 50 * z : c.bus || c.truck ? 34 * z : 24 * z;   // headlight beams reach ~46 ahead
         grow(CX - r, CY - Math.max(28 * z, r * 0.6), CX + r, CY + Math.max(14 * z, r * 0.6));
       }
@@ -631,27 +672,89 @@ export class Renderer {
         }
         const fire = g.disasters.fires.get(i); if (fire) this.fire(ctx, fire, X, Y, z, t, mode, k === T.SVC ? 56 : [30, 54, 94, 180][Math.max(0, w.level[i] - 1)] || 40);
         const sb = shipB.size ? shipB.get(i) : null; if (sb) for (const sh of sb) this.ship(ctx, sh, w, z, cx, cy, t, mode);
-        for (let jj = bh[i]; jj >= 0; jj = bn[jj]) { const c = cars[jj]; if (c.ped) continue; if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.car(ctx, c, z, cx, cy, mode); }
+        for (let jj = bh[i]; jj >= 0; jj = bn[jj]) { const c = cars[jj]; if (c.ped) continue; if (c.truck) this.truck(ctx, c, z, cx, cy, mode, t); else if (c.bus) this.bus(ctx, c, z, cx, cy, mode); else this.carF(ctx, c, z, cx, cy, mode); }
       }
     }
+  }
+  // ---------- smooth change of light (0.9.1) ----------
+  // How much of day, dusk and night is on screen right now, as three weights adding up to 1. Steady light is one of
+  // them; while the light changes they slide from the old to the new over the same time as the picture fades.
+  lightW() {
+    const one = [0, 0, 0]; one[this.shownMode ?? this.game.mode] = 1;
+    const f = this.xf; if (!f) return one;
+    const e = f.e; return [0, 1, 2].map((k) => f.from[k] + (one[k] - f.from[k]) * e);
+  }
+  // Called once a frame after the city is drawn, before badges, selection, weather and the colour grade (those follow
+  // the clock or are drawn fresh, so they don't need to fade). While a change is under way, the copy of the old light
+  // is laid over the new one and fades out; it moves and scales with the camera, so panning and zooming stay clean.
+  // When the game's light has just changed, this frame (still in the old light) is copied and the fade starts.
+  lightFade(ctx, g, z, cx, cy) {
+    const now = performance.now(), f = this.xf;
+    if (f) {
+      // still making pictures for the new light this frame (no time left in the budget)? hold the fade a moment, so
+      // they appear under the old light instead of popping in after it has gone (at most 2.5 s)
+      if (spriteBudget.left <= 0 && now - f.born < (ctx.gpu ? 600 : 2500)) f.t0 += now - f.last;   // 0.9.8: on the GPU a missing picture is drawn tinted from its daytime one, so the hold is short
+      f.last = now;
+      const p = Math.min(1, Math.max(0, (now - f.t0) / f.dur)); f.e = p * p * (3 - 2 * p);             // ease in and out
+      if (p >= 1) this.xf = null;
+      else {
+        const k = z / f.z, x = cx - f.cx * k, y = cy - f.cy * k;
+        // 0.9.7: the copy of the old light only covers what was on screen when the light changed. If the map moves
+        // during the fade, newly shown ground would appear in the new light with a hard edge against the copy (day
+        // below, night above). So once the view has moved, the rest of the fade is done in 0.3 s.
+        if (!f.hurry && Math.abs(x) + Math.abs(y) + Math.abs(k - 1) * f.W > 6) {
+          f.hurry = true; const pn = Math.min(0.999, (now - f.t0) / f.dur); f.dur = 600 / (1 - pn); f.t0 = now - pn * f.dur;
+        }
+        const a = 1 - f.e;
+        if (ctx.gpu) ctx.drawSnap(x, y, f.W * k, f.H * k, a, 90 * this.dpr);   // 0.9.8: soft edges
+        else if (this.snapC) { ctx.save(); ctx.globalAlpha = a; ctx.drawImage(this.snapC, x, y, f.W * k, f.H * k); ctx.restore(); }
+      }
+    }
+    if (g.mode === this.shownMode) return;
+    const from = this.lightW();                    // a change during a change starts from the blend on screen now
+    let ok = false;
+    if (ctx.gpu) ok = ctx.snapTake();
+    else {
+      try {
+        const cv = this.cv; if (!this.snapC) this.snapC = document.createElement('canvas');
+        if (this.snapC.width !== cv.width || this.snapC.height !== cv.height) { this.snapC.width = cv.width; this.snapC.height = cv.height; }
+        this.snapC.getContext('2d').drawImage(cv, 0, 0); ok = true;
+      } catch (e) { ok = false; }
+    }
+    this.shownMode = g.mode;
+    if (!ok) { this.xf = null; return; }           // no copy: change at once, as before
+    // About 4.5 s at normal speed, quicker when time runs faster (dusk is short then); a chosen light takes 2.5 s.
+    const sp = g.speed || 1, dur = g.timeSetting === 'auto' ? Math.max(2200, Math.min(4500, 4500 / sp)) : 2500;
+    this.xf = { t0: now, born: now, last: now, dur, e: 0, from, cx, cy, z, W: this.W, H: this.H };
   }
   // Color grading: aerial haze toward the far (upper) part of the view and a soft sunlight wash.
   grade(ctx, mode, g) {
     const W = this.W, H = this.H;
     { // the colour of the time of day over everything: pink-blue dawn, clear day, golden late afternoon, blue night
-      const ph = g.timeSetting === 'auto' ? (g.clock / 180) % 1 : [0.25, 0.53, 0.75][mode];
       const K = [[0, 255, 168, 186, 0.13], [0.08, 255, 222, 206, 0.05], [0.18, 255, 255, 255, 0], [0.38, 255, 240, 214, 0.03], [0.48, 255, 176, 84, 0.13], [0.56, 238, 112, 92, 0.12], [0.64, 46, 66, 150, 0.12], [0.9, 46, 66, 150, 0.12], [1, 255, 168, 186, 0.13]];
-      let j = 0; while (j < K.length - 2 && ph > K[j + 1][0]) j++;
-      const A = K[j], B = K[j + 1], f = Math.max(0, Math.min(1, (ph - A[0]) / (B[0] - A[0] || 1))), m = (n) => A[n] + (B[n] - A[n]) * f;
-      const a = m(4); if (a > 0.004) { ctx.fillStyle = `rgba(${m(1) | 0},${m(2) | 0},${m(3) | 0},${a.toFixed(3)})`; ctx.fillRect(0, 0, W, H); }
+      const at = (ph) => {
+        let j = 0; while (j < K.length - 2 && ph > K[j + 1][0]) j++;
+        const A = K[j], B = K[j + 1], f = Math.max(0, Math.min(1, (ph - A[0]) / (B[0] - A[0] || 1)));
+        return [1, 2, 3, 4].map((n) => A[n] + (B[n] - A[n]) * f);
+      };
+      let c;
+      if (g.timeSetting === 'auto') c = at((g.clock / 180) % 1);
+      else {                                                  // a chosen light: blend the washes while it fades (0.9.1)
+        const L = this.lightW(); c = [0, 0, 0, 0];
+        for (let k = 0; k < 3; k++) if (L[k] > 0.001) { const v = at([0.25, 0.53, 0.75][k]); for (let n = 0; n < 4; n++) c[n] += v[n] * L[k]; }
+      }
+      const a = c[3]; if (a > 0.004) { ctx.fillStyle = `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a.toFixed(3)})`; ctx.fillRect(0, 0, W, H); }
     }
-    const haze = mode === 2 ? 'rgba(24,34,80,' : mode === 1 ? 'rgba(255,186,140,' : 'rgba(208,228,248,';
+    const L = this.lightW(), HZ = [[208, 228, 248, 0.13], [255, 186, 140, 0.1], [24, 34, 80, 0.16]], hc = [0, 0, 0, 0];
+    for (let k = 0; k < 3; k++) for (let n = 0; n < 4; n++) hc[n] += HZ[k][n] * L[k];      // haze in the blended light (0.9.1)
+    const haze = `rgba(${hc[0] | 0},${hc[1] | 0},${hc[2] | 0},`;
     const hz = ctx.createLinearGradient(0, 0, 0, H * 0.55);
-    hz.addColorStop(0, haze + (mode === 2 ? 0.16 : mode === 1 ? 0.1 : 0.13) + ')'); hz.addColorStop(1, haze + '0)');
+    hz.addColorStop(0, haze + hc[3].toFixed(3) + ')'); hz.addColorStop(1, haze + '0)');
     ctx.fillStyle = hz; ctx.fillRect(0, 0, W, H * 0.55);
-    if (mode === 1 && ctx.gpu) {                              // low sun from the upper right: warm light raking across the city
+    const sun = L[1];
+    if (sun > 0.01 && ctx.gpu) {                              // low sun from the upper right: warm light raking across the city
       const s = ctx.createLinearGradient(W, 0, W * 0.25, H);
-      s.addColorStop(0, 'rgba(255,150,70,.26)'); s.addColorStop(0.55, 'rgba(255,120,60,.08)'); s.addColorStop(1, 'rgba(255,120,60,0)');
+      s.addColorStop(0, `rgba(255,150,70,${(0.26 * sun).toFixed(3)})`); s.addColorStop(0.55, `rgba(255,120,60,${(0.08 * sun).toFixed(3)})`); s.addColorStop(1, 'rgba(255,120,60,0)');
       ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = s; ctx.fillRect(0, 0, W, H); ctx.restore();
     }
   }
@@ -887,11 +990,13 @@ export class Renderer {
     c = document.createElement('canvas'); c.width = 128; c.height = 64; const x = c.getContext('2d');
     x.beginPath(); x.moveTo(64, 0); x.lineTo(128, 32); x.lineTo(64, 64); x.lineTo(0, 32); x.closePath(); x.clip();
     const E = [[[64, 0], [128, 32]], [[128, 32], [64, 64]], [[64, 64], [0, 32]], [[0, 32], [64, 0]]][side], mx = (E[0][0] + E[1][0]) / 2, my = (E[0][1] + E[1][1]) / 2;
-    const col = nt === TERRAIN.SAND ? (season === 2 ? [235, 227, 200] : [227, 211, 158]) : season === 2 ? [200, 212, 196] : season === 1 ? [184, 186, 110] : [150, 196, 112];
-    const dk = mode === 2 ? 0.5 : mode === 1 ? 0.88 : 1, rgb = (a) => `rgba(${(col[0] * dk) | 0},${(col[1] * dk) | 0},${(col[2] * dk) | 0},${a})`;
+    const avg = tileAverage(nt, mode);              // 0.9.5: with rendered ground, blend in the neighbour's real colour (already lit)
+    const col = avg || (nt === TERRAIN.SAND ? (season === 2 ? [235, 227, 200] : [227, 211, 158]) : season === 2 ? [200, 212, 196] : season === 1 ? [184, 186, 110] : [150, 196, 112]);
+    const dk = avg ? 1 : mode === 2 ? 0.5 : mode === 1 ? 0.88 : 1, rgb = (a) => `rgba(${(col[0] * dk) | 0},${(col[1] * dk) | 0},${(col[2] * dk) | 0},${a})`;
     const g = x.createLinearGradient(mx, my, 64, 32); g.addColorStop(0, rgb(0.85)); g.addColorStop(0.45, rgb(0)); x.fillStyle = g; x.fillRect(0, 0, 128, 64);
     for (let i = 0; i < 6; i++) { const u = 0.1 + i * 0.16, px = E[0][0] + (E[1][0] - E[0][0]) * u, py = E[0][1] + (E[1][1] - E[0][1]) * u; x.fillStyle = rgb(0.55); x.beginPath(); x.ellipse(px + (64 - px) * 0.08, py + (32 - py) * 0.08, 7 + (i % 3) * 3, 3 + (i % 2) * 1.5, 0, 0, 6.3); x.fill(); }
-    this.edges.set(key, c); return c;
+    if (avg || !(nt === TERRAIN.SAND ? tilePack.sand : tilePack.grass)) this.edges.set(key, c);   // keep the stand-in only until the rendered tile is in
+    return c;
   }
   // Street life on a road tile: trees along the pavement in front of homes, cars parked at the kerb by shops and offices,
   // benches and bins by parks. Placed by a hash of the tile, so they stay put.
@@ -1094,7 +1199,7 @@ export class Renderer {
     if (wt.flash > 0.02) { ctx.fillStyle = `rgba(235,240,255,${0.42 * wt.flash})`; ctx.fillRect(0, 0, W, H); }
   }
   vignette(ctx, mode) {
-    const W = this.W, H = this.H, a = mode === 2 ? 0.42 : mode === 1 ? 0.28 : 0.15;
+    const W = this.W, H = this.H, L = this.lightW(), a = 0.15 * L[0] + 0.28 * L[1] + 0.42 * L[2];
     const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.35, W / 2, H / 2, Math.max(W, H) * 0.72);
     g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, `rgba(0,0,12,${a})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
   }
@@ -1121,6 +1226,79 @@ export class Renderer {
       ctx.fillStyle = `rgba(40,40,46,${(1 - ph) * 0.42 * dim})`; ctx.beginPath(); ctx.arc(cx + ph * 12 * z + Math.sin(ph * 6 + k) * 3 * z, cy - hb * 0.8 * z - ph * 34 * z, (4 + ph * 9) * z, 0, 6.3); ctx.fill();
     }
     ctx.restore();
+  }
+  // ---------- bulldozing (0.9.2) ----------
+  // A soft round puff of dust (or snow), cached per light.
+  dustSprite(mode, snow) {
+    const key = mode * 2 + (snow ? 1 : 0); this.dustC = this.dustC || []; if (this.dustC[key]) return this.dustC[key];
+    const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+    const col = snow ? [222, 218, 210] : [198, 184, 162], d = mode === 2 ? 0.5 : mode === 1 ? 0.86 : 1, tw = mode === 1 ? [1.04, 0.9, 0.82] : [1, 1, 1];
+    const rgb = col.map((v, k) => Math.min(255, Math.round(v * d * tw[k])));
+    const g = x.createRadialGradient(32, 32, 0, 32, 32, 31);
+    g.addColorStop(0, `rgba(${rgb},1)`); g.addColorStop(0.45, `rgba(${rgb},.7)`); g.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+    return (this.dustC[key] = c);
+  }
+  // One bulldozed thing, drawn in painter order at its front tile: until its turn it still stands; a building then shakes,
+  // sinks and crumbles into a rubble pile while dust rolls out and drifts with the wind and bits fall; the pile clears
+  // after a few seconds. Trees tip over, parks fade, roads and lots give a small puff (the ground itself fades in TileFx).
+  demolition(ctx, e, z, lvl, sx, sy, mode, t, i) {
+    const el = (this.fx.now - e.t0) / 1000, sp = e.sp ? mip(e.sp, lvl) : null;
+    const AX = sx(e.tx, e.ty), AY = sy(e.tx, e.ty);
+    const img = (a, dx = 0, dy = 0, hk = 1) => { if (!sp || a <= 0) return; const w0 = (sp.c.width / sp.S) * z, h0 = (sp.c.height / sp.S) * z; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(sp.c, AX - sp.ox * z + dx, AY - sp.oy * z + dy + h0 * (1 - hk), w0, h0 * hk); ctx.globalAlpha = 1; };
+    if (el < 0) { if (e.type !== 'flat') img(1); return; }                  // waiting its turn along the drag
+    const R = (k, n) => { const v = Math.sin((e.seed + 1) * 12.9898 + k * 78.233 + n * 37.719) * 43758.5453; return v - Math.floor(v); };
+    const fw = e.fw || 1, fd = e.fd || 1, GX = sx(e.tx + fw / 2, e.ty + fd / 2), GY = sy(e.tx + fw / 2, e.ty + fd / 2);
+    const big = e.big || 1, sb = Math.sqrt(big), snow = SFX.to === 2 && !SFX.active, wind = Math.sin(t * 0.07) * 0.5 + 0.7;
+    if (e.type === 'bld') {
+      // the rubble pile under it, building up as it falls and clearing at the end
+      const ra = Math.min(1, Math.max(0, (el - 0.35) / 0.45)) * (el > 2.9 ? Math.max(0, 1 - (el - 2.9) / 1.1) : 1);
+      if (ra > 0) for (let dy = 0; dy < fd; dy++) for (let dx = 0; dx < fw; dx++) this.rubble(ctx, e.seed * 9 + dy * 3 + dx, sx(e.tx + dx, e.ty + dy), sy(e.tx + dx, e.ty + dy), z, 6 * ra, mode);
+      if (el < 1.15) {                                   // shake, then sink and crumble
+        const q = Math.min(1, el / 1.05), s2 = q * q, jit = Math.sin(el * 58 + e.seed) * 1.4 * z * (1 - s2);
+        img((1 - s2 * s2) * (q < 0.9 ? 1 : (1 - q) * 10), jit, 0, 1 - 0.78 * s2);
+      }
+      if (el < 1.1) {                                     // bits falling off
+        const d = mode === 2 ? 0.5 : mode === 1 ? 0.85 : 1, cols = ['#8b7d6b', '#6e6355', '#b0a08a', '#a05a3c', '#5b5248'];
+        const h0 = sp ? (sp.oy - 16) * z * 0.8 : 30 * z * (e.lv || 1);
+        for (let k = 0; k < Math.min(16, 6 + 3 * big); k++) {
+          const st = R(k, 1) * 0.5, a = el - st; if (a < 0) continue;
+          const x0 = GX + (R(k, 2) - 0.5) * 40 * z * sb, y0 = GY - R(k, 3) * h0, vx = (R(k, 4) - 0.5) * 30 * z;
+          const yy = Math.min(GY + (R(k, 5) - 0.3) * 10 * z, y0 + 420 * z * a * a), xx = x0 + vx * a, sz = (1.2 + R(k, 6) * 2.2) * z;
+          ctx.fillStyle = cols[k % 5]; ctx.globalAlpha = Math.max(0, 1 - Math.max(0, a - 0.6) / 0.4) * (0.4 + 0.6 * d);
+          ctx.fillRect(xx - sz, yy - sz * 0.7, sz * 2, sz * 1.4); ctx.globalAlpha = 1;
+        }
+      }
+    } else if (e.type === 'tree') {
+      if (sp && el < 0.95) {                              // tips over and fades
+        const q = Math.min(1, el / 0.8), dir = R(0, 7) > 0.5 ? 1 : -1, X = sx(e.tx, e.ty), Y = sy(e.tx, e.ty);
+        ctx.save(); ctx.globalAlpha = Math.max(0, 1 - Math.max(0, el - 0.45) / 0.45); ctx.translate(X, Y + 16 * z); ctx.rotate(dir * 1.35 * q * q);
+        ctx.drawImage(sp.c, -sp.ox * z, -sp.oy * z - 16 * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z); ctx.restore();
+      }
+    } else if (e.type === 'park') img(1 - el / 0.7);
+    else if (el < 0.8) {                                  // a road, a lot or a line: a few chunks hop up
+      const cols = ['#5b5d63', '#7a7c82', '#8b7d6b'];
+      for (let k = 0; k < 5; k++) { const a = el - R(k, 1) * 0.2; if (a < 0) continue; const xx = GX + (R(k, 2) - 0.5) * 34 * z + (R(k, 4) - 0.5) * 20 * z * a, yy = GY + (R(k, 3) - 0.5) * 14 * z - (60 * a - 150 * a * a) * z, sz = (1 + R(k, 5) * 1.6) * z; ctx.fillStyle = cols[k % 3]; ctx.globalAlpha = Math.max(0, 1 - a / 0.7); ctx.fillRect(xx - sz, yy - sz * 0.6, sz * 2, sz * 1.2); }
+      ctx.globalAlpha = 1;
+    }
+    // dust rolling out from the base, rising and drifting with the wind
+    const ds = this.dustSprite(mode, snow || (SFX.active && SFX.to === 2) || SFX.to === 2), n = e.type === 'bld' ? Math.min(26, 9 + 5 * big) : e.type === 'flat' ? 4 : 6;
+    // tall buildings throw up more dust, higher: the cloud follows the height of the picture that fell
+    const tall = e.type === 'bld' ? Math.max(30, sp ? sp.oy - 16 : 26 + 14 * (e.lv || 2)) : 10, hk = e.type === 'bld' ? Math.min(2.2, Math.sqrt(tall / 40)) : 1;
+    const nn = e.type === 'bld' ? Math.min(40, Math.round(n * hk)) : n;
+    for (let k = 0; k < nn; k++) {
+      // a few puffs start high up and roll down the falling building; the rest billow out from the base
+      const high = e.type === 'bld' && k % 3 === 0, dl = high ? R(k, 8) * 0.6 : R(k, 8) * (e.type === 'bld' ? 0.45 : 0.15);
+      const L = (e.type === 'bld' ? 2.4 + 0.5 * hk : 1.3) + R(k, 9) * 0.9, a = el - dl; if (a < 0 || a > L) continue;
+      const p = a / L, out = 1 - (1 - p) * (1 - p), ang = R(k, 10) * Math.PI * 2;
+      const rad = (e.type === 'bld' ? (12 + R(k, 11) * 12) * hk : 6 + R(k, 11) * 5) * z * (0.6 + 1.5 * p) * Math.sqrt(sb);
+      const RR = (e.type === 'bld' ? 18 + 12 * sb + 6 * hk : 10) * z * (0.25 + out);
+      const lift = high ? tall * (0.9 - 0.6 * Math.min(1, a / 1.1)) * (0.5 + 0.5 * R(k, 12)) : R(k, 12) * Math.min(tall, 60) * 0.6 * out;
+      const xx = GX + Math.cos(ang) * RR + wind * a * 7 * z, yy = GY + Math.sin(ang) * RR * 0.5 - lift * z - 4 * z;
+      ctx.globalAlpha = (e.type === 'bld' ? 0.72 : 0.5) * Math.pow(1 - p, 1.3) * Math.min(1, a / 0.12);
+      ctx.drawImage(ds, xx - rad, yy - rad * 0.72, rad * 2, rad * 1.44);
+    }
+    ctx.globalAlpha = 1;
   }
   rubble(ctx, i, X, Y, z, left, mode) {
     const a = Math.min(1, left / 6), cx = X, cy = Y + 16 * z, d = mode === 2 ? 0.5 : 1;
@@ -1350,7 +1528,32 @@ export class Renderer {
         ctx.fillStyle = live ? '#ffd166' : '#8a93a3'; ctx.beginPath(); ctx.arc(X, Y, (wv === 2 ? 2.2 : 3) * z, 0, 6.3); ctx.fill();
       }
     }
+    if (ov === 'roads') this.roadMap(ctx, g, z, cx, cy);
     if (ov === 'metro') this.metroMap(ctx, g, z, cx, cy);
+  }
+  // 0.9.10: Roads view, switched on by the Road and Avenue tools: every street, avenue and highway drawn on top of the
+  // buildings, so a road hidden behind a tall building can still be aimed at. White streets, gold avenues, blue highway.
+  roadMap(ctx, g, z, cx, cy) {
+    const w = g.world, W = this.W, H = this.H, zp = Math.max(z, 0.6);
+    const lv = (i) => (w.hw[i] ? 2 : w.level[i] === 1 ? 1 : 0);                        // 0 street, 1 avenue, 2 highway
+    const COL = ['#f4f6f8', '#f2b84b', '#5cc8ff'], WID = [3.4, 6, 6];
+    const pos = (x, y) => [(x - y) * 32 * z + cx, (x + y) * 16 * z + cy + 16 * z];
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    for (const pass of [0, 1]) {                                                       // dark edge first, then the colour, so lines stay readable on any roof
+      for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const i = y * N + x; if (w.kind[i] !== T.ROAD) continue;
+        const [X, Y] = pos(x, y); if (X < -40 * z || X > W + 40 * z || Y < -40 * z || Y > H + 40 * z) continue;
+        const a = lv(i); let any = false;
+        for (const [dx, dy] of [[1, 0], [0, 1]]) {
+          const xx = x + dx, yy = y + dy; if (xx >= N || yy >= N) continue;
+          const q = yy * N + xx; if (w.kind[q] !== T.ROAD) continue; any = true;
+          const c = Math.max(a, lv(q)), [X2, Y2] = pos(xx, yy);
+          ctx.strokeStyle = pass ? COL[c] : 'rgba(8,14,26,.85)'; ctx.lineWidth = (WID[c] + (pass ? 0 : 2.4)) * zp;
+          ctx.beginPath(); ctx.moveTo(X, Y); ctx.lineTo(X2, Y2); ctx.stroke();
+        }
+        if (!any || pass) { ctx.fillStyle = pass ? COL[a] : 'rgba(8,14,26,.85)'; ctx.beginPath(); ctx.arc(X, Y, (WID[a] * 0.5 + (pass ? 0 : 1.2)) * zp, 0, 6.3); ctx.fill(); }
+      }
+    }
   }
   // Views → Metro (0.8.12): arrows from homes with no jobs in reach to the jobs they could go to, the tunnels in the colour
   // of their network, the stations with their names, and the area each serves.
@@ -1554,13 +1757,19 @@ export class Renderer {
   // One ground tile: land, road or empty lot, or the foam on a water tile (the water itself is drawn separately).
   groundTile(ctx, w, x, y, X, Y, z, mode, lvl) {
     const i = y * N + x, k = w.kind[i], ter = w.terrain[i];
+    this.gS2 = null;                                   // 0.9.2: what this tile's ground is (gK) and its pictures, for TileFx
     if (ter === TERRAIN.WATER) {
-      const m = this.shore[i];
+      const m = this.shore[i]; this.gK = k === T.ROAD ? 4 : 3; this.gS1 = null;
       if (m) { ctx.globalAlpha = FOAM_A[mode]; ctx.drawImage(this.foamSprite(m), X - 34 * z, Y - 2 * z, 68 * z, 36 * z); ctx.globalAlpha = 1; }
       if (k === T.ROAD) this.bridgeTile(ctx, w, x, y, X, Y, z, mode, lvl);
       return;
     }
-    const spr = mip(k === T.ROAD ? roadSprite(w.roadMask(x, y), mode, w.level[i] === 1) : terrainSprite(ter, ter === TERRAIN.GRASS ? ((x * 7 + y * 13) % 4) : ((x + y) % 2), mode, w.tone[i]), lvl);
+    const se = SFX.active ? tileSeason(i, 0, this.fx.pq) : SFX.to; if (SFX.active) useSeason(se);   // its own season while the season changes
+    const road = k === T.ROAD, mask = road ? w.roadMask(x, y) : 0, tiled = ter === TERRAIN.GRASS ? tilePack.grass : tilePack.sand;
+    const tv = tiled ? (x & 3) | ((y & 3) << 2) : ter === TERRAIN.GRASS ? ((x * 7 + y * 13) % 4) : ((x + y) % 2);   // 0.9.5: rendered ground repeats every 4 x 4 tiles
+    const base = road ? roadSprite(mask, mode, w.level[i] === 1) : terrainSprite(ter, tv, mode, w.tone[i]);
+    this.gK = road ? 1 | (mask << 2) | ((w.level[i] === 1 ? 1 : 0) << 6) | (se << 12) : 2 | (ter << 2) | (tv << 4) | ((w.tone[i] & 15) << 8) | (se << 12); this.gS1 = base;
+    const spr = mip(base, lvl);
     ctx.drawImage(spr.c, X - 32 * z - 0.3, Y - 0.3, 64 * z + 0.6, 32 * z + 0.6);
     if (k !== T.ROAD && (ter === TERRAIN.GRASS || ter === TERRAIN.SAND)) {       // soft edges where grass meets sand, instead of a hard tile line
       for (let s2 = 0; s2 < 4; s2++) {
@@ -1569,7 +1778,7 @@ export class Renderer {
         ctx.drawImage(this.edgeSprite(nt, s2, mode, getSeason()), X - 32 * z, Y, 64 * z, 32 * z);
       }
     }
-    if ((k === T.RES || k === T.COM || k === T.IND) && !w.level[i]) { const zs = mip(zoneSprite(k, mode), lvl); ctx.drawImage(zs.c, X - 32 * z, Y, 64 * z, 32 * z); }
+    if ((k === T.RES || k === T.COM || k === T.IND) && !w.level[i]) { const zb = zoneSprite(k, mode), zs = mip(zb, lvl); ctx.drawImage(zs.c, X - 32 * z, Y, 64 * z, 32 * z); this.gS2 = zb; this.gK |= (k << 15) | (1 << 18); }
   }
   // A road over water: the structure underneath, the road deck, then the railings.
   bridgeTile(ctx, w, x, y, X, Y, z, mode, lvl) {
@@ -1590,8 +1799,8 @@ export class Renderer {
     const S = N * GP, ROWS = 6;
     if (!this.gc) { this.gc = document.createElement('canvas'); this.gc.width = this.gc.height = S; this.gcx = this.gc.getContext('2d'); this.gkey = new Uint8Array(N * N); }
     const key = this.gkey, x = this.gcx;
-    const kOf = (i) => { const k = w.kind[i]; return 1 + k * 2 + ((k === T.RES || k === T.COM || k === T.IND) && !w.level[i] ? 1 : 0) + (k === T.ROAD && w.level[i] ? 40 : 0); };   // avenues redraw too
-    const season = getSeason();
+    const kOf = (i) => { const k = w.kind[i]; return 1 + k * 2 + ((k === T.RES || k === T.COM || k === T.IND) && !w.level[i] ? 1 : 0) + (k === T.ROAD && w.level[i] ? 40 : 0) + (SFX.active ? tileSeason(i, 0) : SFX.to) * 64; };   // avenues redraw too; 0.9.2: and each tile's season, so a change of season spreads tile by tile
+    const season = SFX.epoch;
     if (!this.gJob && (this.gFor !== w || this.gMode !== mode || this.gSeason !== season)) this.gJob = { w, mode, season, row: 0, fresh: this.gFor !== w };
     const job = this.gJob;
     if (job) {
@@ -1700,6 +1909,11 @@ export class Renderer {
     const g = c.getContext('2d'); g.scale(S, S); g.translate(ox, oy);
     for (const [pts, f] of polys) { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); g.fillStyle = f; g.fill(); }
     return (cache[key] = { c, ox, oy, S });
+  }
+  // 0.9.8: a car on its way out that stays in view for a long time fades away instead of being deleted (cars.js)
+  carF(ctx, c, z, cx, cy, mode) {
+    if (c.fade !== undefined && c.fade < 1) { const a = ctx.globalAlpha; ctx.globalAlpha = a * Math.max(0, c.fade); this.car(ctx, c, z, cx, cy, mode); ctx.globalAlpha = a; }
+    else this.car(ctx, c, z, cx, cy, mode);
   }
   car(ctx, c, z, cx, cy, mode) {
     const zd = z * this.dpr, sp = mip(this.carSprite(c.col % CAR_COLS.length, c.dx !== 0, mode, !!c.van, !!c.police), zd <= 1 ? 2 : zd <= 2 ? 1 : 0);

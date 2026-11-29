@@ -20,7 +20,8 @@ import { followPass } from './traffic.js';
 import { Life } from './life.js';
 import { Services } from './services.js';
 import { clamp, mulberry32 } from './util.js';
-import { spriteBudget, setSeason, getSeason } from './sprites.js';
+import { spriteBudget, setSeason, getSeason, packHooks } from './sprites.js';
+import { seasonStep, snowFalling } from './tilefx.js';
 const SEASON_OF = [2, 2, 3, 3, 3, 0, 0, 0, 1, 1, 1, 2];   // by month: winter Dec-Feb, spring Mar-May (blossom), summer Jun-Aug, autumn Sep-Nov
 
 const SAVE_KEY = 'skyline.save.v1';
@@ -36,6 +37,7 @@ export class Game {
     this.history = []; this.hitches = []; this.overlay = null; this.preview = null; this.drag = null; this.pointers = new Map(); this.pinch = null; this.pan = null;
     this.acc = 0; this.last = 0; this.running = false; this.dirtySave = false; this.saveTimer = 0;
     this.renderer = new Renderer(canvas, this);
+    packHooks.loaded = (a) => { const r = this.renderer; r.layerKey = null; if (r.city) r.city.key = ''; if (a && a.tile) r.gMode = -1; };   // ground tiles arrived: redraw the zoomed-out ground too   // a pack's picture file arrived: redraw the still layers so the new looks show
     try { this.quality = localStorage.getItem('skyline.quality') || 'auto'; } catch (e) { this.quality = 'auto'; }
     try { this.seasons = localStorage.getItem('skyline.seasons') === 'off' ? 'off' : 'auto'; } catch (e) { this.seasons = 'auto'; }
     try { const f = localStorage.getItem('skyline.fps'); this.fpsSetting = f === '30' ? 30 : f === '60' ? 60 : 'auto'; } catch (e) { this.fpsSetting = 'auto'; }
@@ -434,6 +436,7 @@ export class Game {
     const h = this.history.pop();
     if (!h) { this.hooks.toast && this.hooks.toast('Nothing to undo'); return false; }
     const w = this.world, s = this.sim;
+    if (this.renderer.fx) { this.renderer.fx.cancelAll(); this.renderer.fx.mark(h.snap.map((t) => t.i), true); }   // straight back, no fade (0.9.2)
     for (const t of h.snap) {
       w.kind[t.i] = t.kind; w.level[t.i] = t.level; w.variant[t.i] = t.variant; w.tree[t.i] = t.tree; w.bt[t.i] = t.bt; w.bo[t.i] = t.bo; w.wire[t.i] = t.wire; w.pipe[t.i] = t.pipe;
       s.pending.delete(t.i); this.sites.delete(t.i); this.disasters.fires.delete(t.i); this.disasters.rubble.delete(t.i);
@@ -458,9 +461,12 @@ export class Game {
       this.hooks.cost && this.hooks.cost(0, 0); return;
     }
     const tiles = this.dragTiles(), snap = this.snapshot(tiles); let spent = 0, n = 0, why = '';
+    const fx = this.renderer.fx, dozer = this.tool === 'bulldoze'; let nd = 0;
+    if (fx && !dozer) fx.mark(snap.map((t) => t.i), false);           // your own changes fade in quickly (0.9.2)
     for (const p of tiles) {
+      const pre = fx && dozer ? fx.prepDemo(this, this.world.idx(p.x, p.y)) : null;   // what the bulldozer knocks down
       const r = this.sim.place(this.tool, p.x, p.y);
-      if (r.ok) { n++; spent += r.cost || 0; } else if (r.why) { why = r.why; if (/money|debt/.test(r.why)) break; }
+      if (r.ok) { n++; spent += r.cost || 0; if (pre) fx.addDemo(pre, nd++); } else if (r.why) { why = r.why; if (/money|debt/.test(r.why)) break; }
     }
     if (n) { this.dirtySave = true; this.sim.analyze(); this.record(snap, spent, `${this.toolLabel()} \u00d7${n}`); this.audio.play(this.tool === 'bulldoze' ? 'bulldoze' : ['res', 'com', 'ind'].includes(this.tool) ? 'zone' : 'build'); }
     if (!n && why) { this.say(why); this.audio.play('error'); }
@@ -535,6 +541,13 @@ export class Game {
   // 30 when the view is still, 20 when the game is paused, and 30 on the start screen. A city builder looks
   // almost the same at 30 and the phone does half the work, so it runs cooler and the battery lasts longer.
   // The light that comes next on Auto, and how many game seconds until it does (for making its pictures early).
+  // Is this tile on (or just outside) the screen? Used so the simulation never removes a vehicle you are looking at.
+  onScreen(tx, ty, pad = 90) {
+    const r = this.renderer, z = this.cam.zoom, W = (r && r.W) || 0, H = (r && r.H) || 0;
+    if (!W || !H) return true;                                  // no picture yet: assume it is seen
+    const X = (tx - ty) * 32 * z + this.cam.x, Y = (tx + ty) * 16 * z + this.cam.y;
+    return X > -pad && X < W + pad && Y > -pad * 2 && Y < H + pad;
+  }
   nextLight() {
     if (this.timeSetting !== 'auto') return null;
     const ph = (this.clock / 180) % 1, cuts = [[0.55, 1], [0.62, 2], [0.9, 1], [1, 0]];
@@ -598,8 +611,9 @@ export class Game {
     if (this.timeSetting === 'auto') { const ph = (this.clock / 180) % 1; this.mode = ph < 0.55 ? 0 : ph < 0.62 ? 1 : ph < 0.9 ? 2 : 1; }
     else this.mode = this.timeSetting;
     if (this.mode !== was) this.lightAt = performance.now();        // new pictures are being made: don't judge the phone's speed for a while
-    setSeason(this.seasons === 'off' ? 0 : SEASON_OF[this.sim.month]);
-    if (this.ambient) this.ambient.snow = getSeason() === 2;
+    // 0.9.2: the season changes tile by tile over a few game seconds (tilefx.js); winter arrives with a snowfall
+    seasonStep(this, this.seasons === 'off' ? 0 : SEASON_OF[this.sim.month], dt * sp);
+    if (this.ambient) { this.ambient.snow = getSeason() === 2; if (snowFalling()) this.ambient.forceSnow = 8; }
     this.sim.seasonsOn = this.seasons !== 'off';   // trees, grass and parks follow the calendar (cached per season)
     if (sp > 0) {
       this.acc += dt * sp;
@@ -634,6 +648,7 @@ export class Game {
     if (!this.services || this.services.w !== this.world) this.services = new Services(this, mulberry32(this.world.seed + 11));
     const sig = this.clock, veh = this.traffic.cars.concat(this.agents.drivers, this.transit.buses, this.movers.vans, this.services.list.filter((c) => !c.ped));
     followPass(veh);                                                       // vehicles queue behind each other
+    if (!this.traffic.canSee) this.traffic.canSee = (c) => this.onScreen(c.tx, c.ty);   // 0.9.8: cars in view are never deleted (cars.js)
     this.traffic.update(dt * live, Math.floor(carT * 0.3), sig);
     this.agents.update(dt * live, dt, this.abs, Math.min(240, Math.floor(s.pop / 4)), sig);
     this.transit.update(dt * live, dt, sig);

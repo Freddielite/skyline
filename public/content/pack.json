@@ -29,5 +29,9 @@
     }
   ],
   "looks": {},
-  "replace": {}
+  "replace": {},
+  "includes": [
+    "packs/realistic/pack.json",
+    "packs/ground/pack.json"
+  ]
 }

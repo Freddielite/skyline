@@ -19,7 +19,8 @@ const toHex = (a) => '#' + a.map((v) => Math.max(0, Math.min(255, Math.round(v))
 export const shade = (h, f) => toHex(hx(h).map((v) => v * f));
 export const mix = (a, b, t) => { const A = hx(a), B = hx(b); return toHex(A.map((v, i) => v + (B[i] - v) * t)); };
 // lighting modes: 0 day, 1 dusk, 2 night
-export const tint = (h, mode) => (mode === 2 ? mix(h, '#0e1a44', 0.58) : mode === 1 ? shade(mix(h, '#ff8a3d', 0.2), 0.93) : h);
+// 0.9.6: night and dusk set to the same brightness as the rendered pictures, so drawn and rendered art match
+export const tint = (h, mode) => (mode === 2 ? mix(h, '#0e1a44', 0.66) : mode === 1 ? shade(mix(h, '#ff8a3d', 0.2), 0.8) : h);
 
 // Rotate a colour's hue (degrees). Greys and near-greys stay as they are, so only coloured walls and roofs change.
 export function hueShift(h, deg) {

@@ -51,12 +51,26 @@ export class Mover {
     if (this.timer < rate) return;
     this.timer = 0;
     if (this.list.length < target) { const m = this.spawn(this.needBuilt); if (m) this.list.push(m); }
-    else if (this.list.length > target) this.list.splice(Math.floor(this.rnd() * this.list.length), 1);
+    else if (this.list.length > target) {
+      // 0.9.8: a vehicle you can see is never deleted. Before, a random one on the road simply vanished whenever the
+      // target fell (every evening). Now one out of view goes at once; one in view is marked, keeps driving, and
+      // goes when it leaves the screen (or fades out slowly if it stays in view for 30 s, see step()).
+      let leaving = 0; for (const c of this.list) if (c.retire !== undefined) leaving++;
+      if (this.list.length - leaving > target) {
+        const k = Math.floor(this.rnd() * this.list.length), c = this.list[k];
+        if (c.retire === undefined) { if (this.canSee && this.canSee(c)) c.retire = 0; else this.list.splice(k, 1); }
+      }
+    }
   }
   step(dt, turnBack) {
     for (let i = this.list.length - 1; i >= 0; i--) {
       const c = this.list[i];
       if (!this.w.isRoad(c.tx, c.ty)) { this.list.splice(i, 1); continue; }
+      if (c.retire !== undefined) {                      // 0.9.8: on its way out (see balance)
+        c.retire += dt;
+        if (!this.canSee || !this.canSee(c)) { this.list.splice(i, 1); continue; }
+        if (c.retire > 30) { c.fade = (c.fade === undefined ? 1 : c.fade) - dt * 0.7; if (c.fade <= 0) { this.list.splice(i, 1); continue; } }
+      }
       let nt = c.t + (c.hold || c.park ? 0 : dt * c.speed);   // hold: queueing (followPass); park: stopped on a job (services.js)
       const nx = c.tx + DIRS[c.d][0], ny = c.ty + DIRS[c.d][1];
       if (nt > 0.8 && c.t <= 0.8 && !c.siren && mustStop(this.w, nx, ny, DIRS[c.d][0], DIRS[c.d][1], this.sigT || 0, c)) nt = 0.8;   // wait at the stop line
@@ -78,7 +92,7 @@ export class Mover {
           const straight = od.includes(c.d) && this.rnd() < 0.65;
           c.d = straight ? c.d : od[Math.floor(this.rnd() * od.length)];
         }
-        if (c.life !== undefined && --c.life <= 0) c.dead = true;      // after a while a car leaves, and a new one appears where trips are
+        if (c.life !== undefined && --c.life <= 0) { if (this.canSee && this.canSee(c)) c.life = 8; else c.dead = true; }      // after a while a car leaves, and a new one appears where trips are; 0.9.8: not in front of you
       }
       if (c.dead) { this.list.splice(i, 1); continue; }
       c.dx = DIRS[c.d][0]; c.dy = DIRS[c.d][1];

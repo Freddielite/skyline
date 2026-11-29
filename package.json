@@ -1,7 +1,7 @@
 {
   "name": "skyline",
   "private": true,
-  "version": "0.9.0",
+  "version": "0.9.10",
   "type": "module",
   "scripts": {
     "dev": "vite --host",
@@ -13,7 +13,12 @@
     "android:landscape": "node scripts/landscape.mjs",
     "android:fullscreen": "node scripts/fullscreen.mjs && node scripts/game.mjs",
     "bake": "node scripts/bake.mjs",
-    "music": "python3 tools/make-music.py"
+    "music": "python3 tools/make-music.py",
+    "gen:looks": "node tools/gen-looks.mjs",
+    "packs": "node tools/pack.mjs",
+    "packs:check": "node tools/pack.mjs --check",
+    "render": "python3 tools/render3d/make.py",
+    "render:tiles": "python3 tools/render3d/make_tiles.py"
   },
   "dependencies": {
     "@capacitor/android": "^6.1.2",

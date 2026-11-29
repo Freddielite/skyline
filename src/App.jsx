@@ -131,6 +131,7 @@ const VIEWS = [   // 0.8.13: every view has a one-line legend under its tag
   { id: 'crime', label: 'Crime', hint: 'Green safe, red high crime. Police stations bring it down' },
   { id: 'pollution', label: 'Pollution', hint: 'Coloured where there is pollution: green a little, yellow more, red a lot. Parks and distance help' },
   { id: 'power', label: 'Power', hint: 'Green: has power. Red: no power. Yellow: live lines. Grey: lines with no power. Tap a plant to see what it really makes and why' },
+  { id: 'roads', label: 'Roads', hint: 'White: streets. Gold: avenues. Blue: the highway. Shown automatically while the Road or Avenue tool is picked, so you can see roads hidden behind buildings' },
   { id: 'water', label: 'Water', hint: 'Green: has water. Red: no water. Blue: pipes with water. Grey: dry pipes. Brown water on the map: untreated sewage (build a Sewage works on the pipes)' },
   { id: 'waste', label: 'Waste', hint: 'Green: garbage collected. Red: not collected. Brown: within reach of a waste building' },
   { id: 'fun', label: 'Amenities', hint: 'Purple: near parks, plazas and fun places. Stronger colour, more to do' },
@@ -395,7 +396,7 @@ export default function App() {
     const onKey = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && gameRef.current) { e.preventDefault(); gameRef.current.undo(); } };
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const pick = (id) => { setTool(id); setFly(false); g && g.setTool(id); if (id) { setPanel(null); g.setOverlay(id === 'wire' || id === 'cable' ? 'power' : id === 'pipe' ? 'water' : id === 'metro' || id === 'tunnel' ? 'metro' : null); } };
+  const pick = (id) => { setTool(id); setFly(false); g && g.setTool(id); if (id) { setPanel(null); g.setOverlay(id === 'wire' || id === 'cable' ? 'power' : id === 'pipe' ? 'water' : id === 'road' || id === 'avenue' ? 'roads' : id === 'metro' || id === 'tunnel' ? 'metro' : null); } else if (g && g.overlay === 'roads') g.setOverlay(null); };
   const speed = (s) => { g.setSpeed(s); setSt(g.stats()); };
   const setTax = (k, v) => { g.setTax(k, v); setSt(g.stats()); };
   const pickTime = (v) => { setTimeSet(v); g.setTime(v); };

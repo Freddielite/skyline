@@ -14,7 +14,7 @@ const D8 = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1,
 export class Ships {
   constructor(world, rnd) {
     this.w = world; this.rnd = rnd; this.list = []; this.harbors = new Map(); this.fields = new Map();
-    this.sig = -1; this.checkT = 99; this.nav = new Uint8Array(N * N); this.comp = new Int32Array(N * N);
+    this.uid = 0; this.sig = -1; this.checkT = 99; this.nav = new Uint8Array(N * N); this.comp = new Int32Array(N * N);
     this.hd = new Float32Array(N * N * 8 + 8); this.hi = new Int32Array(N * N * 8 + 8);   // one heap, reused, so routes make no garbage
   }
   // ---- water map: open water (no bridge), its connected parts, and which parts reach the map edge ----
@@ -40,6 +40,13 @@ export class Ships {
       if (!nav[i]) continue; const x = i % N, y = (i / N) | 0; let near = false;
       for (let j = -1; j <= 1 && !near; j++) for (let k = -1; k <= 1; k++) { const xx = x + k, yy = y + j; if (xx >= 0 && yy >= 0 && xx < N && yy < N && !nav[yy * N + xx]) { near = true; break; } }
       this.cost[i] = near ? 2.5 : 1;
+    }
+    // 0.9.9: and a little more for the second ring, so routes run down the middle of a channel where there is room
+    const base = this.cost.slice();
+    for (let i = 0; i < n; i++) {
+      if (!nav[i] || base[i] > 1) continue; const x = i % N, y = (i / N) | 0; let near2 = false;
+      for (let j = -2; j <= 2 && !near2; j++) for (let k = -2; k <= 2; k++) { const xx = x + k, yy = y + j; if (xx >= 0 && yy >= 0 && xx < N && yy < N && base[yy * N + xx] > 1) { near2 = true; break; } }
+      if (near2) this.cost[i] = 1.4;
     }
     this.fields.clear(); this.gen = (this.gen || 0) + 1;
   }
@@ -144,7 +151,14 @@ export class Ships {
     return h.far;
   }
   spawn(h) {
-    const r = this.rnd, s = { hb: h, h: h.i, kind: h.type === 'ferry' ? 'ferry' : h.type === 'marina' ? 'yacht' : h.sea ? 'cargo' : 'barge', qx: h.qx, qy: h.qy, leg: h.route ? h.route.indexOf(h) : 0, fade: 0, a: 0, sp: 0, moving: false, col: Math.floor(r() * 5), size: h.lvl, trip: Math.floor(r() * 4), load: r() < 0.8 };
+    // 0.9.9: never appear on top of another ship (the harbor tries again at the next check)
+    const sx = h.sea ? null : (h.dock % N) + 0.5, sy = h.sea ? null : ((h.dock / N) | 0) + 0.5;
+    if (!h.sea) { for (const o of this.list) if (!o.fadeOut && Math.hypot(o.x - sx, o.y - sy) < 1.6) return false; }
+    for (const o of this.list) {                      // one ship at a time at a berth: the next sails in once the last one is on its way out
+      if (o.hb !== h || o.fadeOut) continue;
+      if (o.state === 'out' ? Math.hypot(o.x - ((h.dock % N) + 0.5), o.y - (((h.dock / N) | 0) + 0.5)) < 5 : o.state !== 'exit') return false;
+    }
+    const r = this.rnd, s = { id: ++this.uid, hb: h, h: h.i, kind: h.type === 'ferry' ? 'ferry' : h.type === 'marina' ? 'yacht' : h.sea ? 'cargo' : 'barge', qx: h.qx, qy: h.qy, leg: h.route ? h.route.indexOf(h) : 0, fade: 0, a: 0, sp: 0, moving: false, col: Math.floor(r() * 5), size: h.lvl, trip: Math.floor(r() * 4), load: r() < 0.8 };
     if (h.sea) {
       const edges = this.edgeTiles[h.comp]; if (!edges.length) return false;
       const f = this.toTile(h.dock); if (!f) return false;
@@ -152,6 +166,8 @@ export class Ships {
       if (!near.length) return false;
       const e = near[Math.floor(r() * Math.max(1, Math.ceil(near.length / 3)))], ex = e % N, ey = (e / N) | 0;
       const ox = ex === 0 ? -1 : ex === N - 1 ? 1 : 0, oy = ey === 0 ? -1 : ey === N - 1 ? 1 : 0;
+      const spx = ex + 0.5 + ox * 1.5, spy = ey + 0.5 + oy * 1.5;
+      for (const o of this.list) if (!o.fadeOut && Math.hypot(o.x - spx, o.y - spy) < 3) return false;
       Object.assign(s, { x: ex + 0.5 + ox * 1.5, y: ey + 0.5 + oy * 1.5, a: Math.atan2(-oy, -ox), state: 'in', goal: h.dock, sp: 0.55 + r() * 0.15 });
     } else {
       const dx = h.dock % N, dy = (h.dock / N) | 0;
@@ -195,6 +211,10 @@ export class Ships {
       if (s.fk !== fk || s.fg !== this.gen || !s.f) { s.f = s.state === 'out' ? this.toEdge(s.ec) : this.toTile(s.goal); s.fk = fk; s.fg = this.gen; }
       const f = s.f;
       if (!f) continue;                                  // its route is made next frame
+      // 0.9.9: a ship that has got nowhere for 20 s (not counting time spent waiting its turn) sails away instead of sitting there for good
+      if (!s.chk) s.chk = { x: s.x, y: s.y, t: 0 };
+      s.chk.t += dt;
+      if (s.chk.t > 20) { if (Math.hypot(s.x - s.chk.x, s.y - s.chk.y) < 0.4 && (s.heldT || 0) < 12) { s.fadeOut = true; continue; } s.chk = { x: s.x, y: s.y, t: 0 }; s.heldT = 0; }
       const r = this.steer(s, f, dt);
       if (r === 'stuck') { s.fadeOut = true; continue; }
       if (r === 'arrived') {
@@ -216,7 +236,35 @@ export class Ships {
   }
   move(s, a, sp, dt) { s.x += Math.cos(a) * sp * dt; s.y += Math.sin(a) * sp * dt; }
   wet(x, y) { const xx = Math.floor(x), yy = Math.floor(y); return xx < 0 || yy < 0 || xx >= N || yy >= N || this.w.terrain[yy * N + xx] === TERRAIN.WATER; }
-  clearLine(x0, y0, x1, y1) { for (let k = 1; k <= 4; k++) { const u = k / 4; if (!this.wet(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u)) return false; } return true; }
+  // 0.9.9: a ship has a length, so land is checked at its bow and stern too (half-lengths in tiles, from the drawn hulls)
+  hullLen(s) { return s.kind === 'cargo' ? [0.5, 0.5, 0.5, 0.65, 0.8][s.size || 0] : s.kind === 'yacht' ? 0.25 : s.kind === 'ferry' ? 0.4 : 0.45; }
+  hullWet(x, y, a, hl) { const cx = Math.cos(a) * hl, cy = Math.sin(a) * hl; return this.wet(x, y) && this.wet(x + cx, y + cy) && this.wet(x - cx, y - cy) && this.wet(x + cx * 0.5, y + cy * 0.5) && this.wet(x - cx * 0.5, y - cy * 0.5); }
+  wetR(x, y, r) { return this.wet(x, y) && this.wet(x + r, y) && this.wet(x - r, y) && this.wet(x, y + r) && this.wet(x, y - r); }
+  clearLine(x0, y0, x1, y1) { for (let k = 1; k <= 4; k++) { const u = k / 4; if (!this.wetR(x0 + (x1 - x0) * u, y0 + (y1 - y0) * u, 0.45)) return false; } return true; }
+  // 0.9.9: ships keep their distance. Returns 2 to wait, 1 to veer to the right, 0 to carry on. A ship gives way to one that
+  // is ahead of it and close when that one is tied up, going the same way (keep behind it), or has the lower number (so
+  // two ships never wait for each other for good). Ships head on both veer right and pass each other. The berth is
+  // used by one ship at a time: the next waits its turn outside.
+  mustWait(s, dock) {
+    const hx = Math.cos(s.a), hy = Math.sin(s.a), r = this.hullLen(s); let out = 0;
+    for (const o of this.list) {
+      if (o === s || (o.fadeOut && o.fade < 0.3)) continue;
+      const tied = o.state === 'dock' || o.state === 'dock2';
+      const dx = o.x - s.x, dy = o.y - s.y, d = Math.hypot(dx, dy), base = r + this.hullLen(o) + 0.35;
+      if (d < base * 2 && (d < 0.6 || (dx * hx + dy * hy) / d > 0.3)) {
+        const give = tied || Math.cos(o.a - s.a) > 0.5 || (o.id < s.id && !(s.ignoreT > 0));
+        if (tied) { if (d < base * 1.4) return 2; out = 1; }
+        else if (give && d < base * 1.2) return 2;
+        else if (!give && d < base * 0.8 && !o.moving) return 2;       // never drive into a ship that is standing still
+        else out = 1;
+      }
+      if (dock) {                                        // the berth is in use: wait your turn outside
+        const gx = (s.goal % N) + 0.5, gy = ((s.goal / N) | 0) + 0.5;
+        if (Math.hypot(gx - s.x, gy - s.y) < 2.8 && Math.hypot(gx - o.x, gy - o.y) < 1.5 && (tied || o.id < s.id || o.state === 'out')) return 2;
+      }
+    }
+    return out;
+  }
   // Follow the distance field downhill, aiming two tiles ahead so the turns are smooth.
   steer(s, f, dt) {
     const tx0 = Math.max(0, Math.min(N - 1, Math.floor(s.x))), ty0 = Math.max(0, Math.min(N - 1, Math.floor(s.y))), c = ty0 * N + tx0;
@@ -228,16 +276,26 @@ export class Ships {
     else { const b = next(c); if (b < 0) return 'stuck'; const b2 = next(b); aim = b2 >= 0 && f[b] > 0 && this.clearLine(s.x, s.y, (b2 % N) + 0.5, ((b2 / N) | 0) + 0.5) ? b2 : b; }
     let ax = (aim % N) + 0.5, ay = ((aim / N) | 0) + 0.5;
     const h = s.hb, atGoal = f[aim] === 0;
-    if (atGoal && s.state !== 'out' && s.state !== 'go') { ax += h.qx * 0.2; ay += h.qy * 0.2; }   // tie up close to the quay
+    if (atGoal && s.state !== 'out' && s.state !== 'go') { ax -= h.qx * 0.1; ay -= h.qy * 0.1; }   // tie up alongside the quay, not against it (0.9.9)
     const dx = ax - s.x, dy = ay - s.y, dist = Math.hypot(dx, dy);
     s.near = atGoal ? (s.near || 0) + dt : 0;
     if (atGoal && (dist < (s.state === 'out' ? 0.6 : 0.15) || s.near > 8)) { s.moving = false; s.near = 0; return 'arrived'; }
-    const want = Math.atan2(dy, dx), d = angDiff(want, s.a);
-    s.a += clampA(d, 1.1 * dt);
+    const hl = this.hullLen(s), docking = atGoal && s.state !== 'out' && s.state !== 'go';
+    if (s.ignoreT > 0) s.ignoreT -= dt;
+    const mw = docking && dist < 0.5 ? 0 : this.mustWait(s, s.state !== 'out');
+    if (mw === 2) {                                                              // wait for the ship in the way
+      s.moving = false; s.near = 0; s.heldT = (s.heldT || 0) + dt; s.yieldT = (s.yieldT || 0) + dt;
+      if (s.yieldT > 14) { s.ignoreT = 6; s.yieldT = 0; }                       // never wait for good: after a while ease on regardless
+      return null;
+    }
+    s.yieldT = 0;
+    const want = Math.atan2(dy, dx) + (mw === 1 && !docking ? 0.7 : 0), d = angDiff(want, s.a);   // veer right of a ship ahead
+    const na = s.a + clampA(d, 1.1 * dt);
+    if (docking || this.hullWet(s.x, s.y, na, hl)) s.a = na;                     // turn only if the hull stays on water
     let sp = s.sp * Math.max(0.2, Math.cos(d));
     if (atGoal && s.state !== 'out') sp *= Math.max(0.2, Math.min(1, dist / 1.2));    // ease in to the berth
     const nx = s.x + Math.cos(s.a) * sp * dt, ny = s.y + Math.sin(s.a) * sp * dt;
-    if (!this.wet(nx, ny)) { s.moving = false; s.bump = 0.8; return null; }             // never run aground: turn on the spot instead
+    if (!this.wet(nx, ny) || (!docking && !this.hullWet(nx, ny, s.a, hl))) { s.moving = false; s.bump = 0.8; return null; }   // never run aground, hull and all: turn on the spot instead
     s.x = nx; s.y = ny; s.moving = sp > 0.08;
     return null;
   }

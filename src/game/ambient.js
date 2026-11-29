@@ -26,7 +26,8 @@ export class Ambient {
     for (let i = this.birds.length - 1; i >= 0; i--) { const f = this.birds[i]; f.x += f.vx * dt; f.y += f.vy * dt; if (f.x > N + 14 || f.y > N + 14 || f.x < -14 || f.y < -14) this.birds.splice(i, 1); }
     // weather
     const wt = this.weather;
-    if (this.setting === 'rain') wt.target = 1; else if (this.setting === 'clear') wt.target = 0;
+    if (this.forceSnow > 0) { this.forceSnow -= dt; wt.target = 1; if (wt.timer < 30) wt.timer = 30; }   // 0.9.2: winter arrives with a snowfall
+    else if (this.setting === 'rain') wt.target = 1; else if (this.setting === 'clear') wt.target = 0;
     else { wt.timer -= dt; if (wt.timer <= 0) { wt.target = wt.target > 0 ? 0 : (this.rnd() < 0.45 ? 1 : 0); wt.timer = wt.target ? rr(this.rnd, 40, 90) : rr(this.rnd, 90, 220); } }
     wt.k += Math.sign(wt.target - wt.k) * Math.min(Math.abs(wt.target - wt.k), dt * 0.16);
     wt.flash = Math.max(0, wt.flash - dt * 3);

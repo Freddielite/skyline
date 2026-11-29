@@ -216,6 +216,19 @@ Graphics and sound
 - Manhole covers hint at buried pipes in the normal view; the water view shows live pipes in blue and dead ones in gray
 - Older saves have no pipes: connect your towers to the buildings with pipes (you get 90 days before buildings without water start losing upgrades)
 
+## 0.9.2: bulldozing, seasons that spread, fewer pop-ins
+
+- Bulldozing knocks things down: buildings shake, crumble into a rubble pile with dust and falling bits, one after another along your drag; trees tip over, roads break up with a puff. Undo still puts everything straight back
+- Winter arrives with a snowfall, and the snow settles in patches: ground first, then trees, then roofs. The thaw, spring blossom and autumn leaves spread the same gradual way
+- Things that change on the map fade in and out instead of popping: your own building quickly, the city's own changes a little slower
+- Fixed: flags showing through buildings in front of them, and traffic cones, barriers, benches and parked cars appearing on top of buildings
+
+## 0.9.1: smooth day, dusk and night
+
+- Day, dusk and night now fade into each other instead of cutting: the city slowly warms into dusk and darkens into night
+- Picking Day, Dusk or Night in the menu fades too
+- Haze, the low evening sun and the dark screen edges change gradually with it
+
 ## 0.9.0: roads, power and sewage
 
 - Roads wear out with traffic: cracks, then potholes, and worn roads are slower
@@ -397,6 +410,38 @@ Graphics and sound
 - Fixed: buildings without power, water or garbage collection while the city had plenty. A building near two lines or pipes now uses the one that has power or water, and garbage goes to the nearest landfill with room. When supply still doesn't reach some buildings, the top chip shows how many and the advisors say why
 
 - **0.7.2:** no shadows anywhere; smarter junctions (lights only where busy roads meet, give-way lines elsewhere, longer green for the busier road); tap a road to see where its trips come from and go to, with a map view; advisors name the worst bottlenecks with Show on map; cars and buses really wait at red lights; jams no longer flicker on and off. Fixed buildings going without power, water or garbage collection while the city had plenty: they now use the best line, pipe or landfill in reach, and the advisors and top chip say why when supply still doesn't reach them.
+
+## 0.9.10: see the roads while you build them
+
+Picking the Road or Avenue tool now shows every road on top of the buildings: white streets, gold avenues and the blue highway, so you can aim at roads hidden behind tall buildings. It works like the pipe and cable views and is also in Views as Roads.
+
+## 0.9.9: ships keep apart and off the land
+
+Ships no longer sit on top of each other or cross through each other: they keep behind the ship ahead, pass head-on ships on the right, and wait their turn at a berth. Their whole hull now stays on water, and a ship that gets stuck sails away instead of staying for good.
+
+## 0.9.8: nothing vanishes when the light changes
+
+Cars you can see are no longer deleted (they leave once they drive out of view), people leave parks and plazas one at a time instead of all at once, crowds and train tracks follow the clock smoothly instead of jumping at dusk and night, and pictures that are not ready for the new light are tinted on the graphics chip instead of showing pale. The fade between lights is longer at fast speed, has soft edges when you move the map, and the next light is prepared ahead of time even while you pan.
+
+## 0.9.7: fixes from the screen recording
+
+No more hard line between night and day when you move the map while the light changes: the fade now finishes quickly once the view moves. The coal plant has proper coal bays and a conveyor on legs instead of black blobs and a leaning plank, and landfill heaps look like earth-covered cells. Rendered pictures no longer reload over and over around a change of light.
+
+## 0.9.6: one light for everything
+
+Night and dusk are now the same brightness for every building: rendered pictures were too dark at night and code-drawn ones too light. Buildings with their lights off keep moonlit walls and a few lit windows instead of going black. Homes, shops and offices next to water now use the rendered pictures, and 30 of the 34 service buildings are rendered too (power plants, police, fire, health, schools, culture, waste, water, transport). Still drawn by code: pier, beach, marina, ferry, farms, sawmills, tech parks, parks and trees.
+
+## 0.9.5: rendered ground and roads
+
+The ground and roads now match the rendered buildings: grass with real texture in four seasons (flowers in summer, fallen leaves in autumn, snow in winter, blossom in spring), sand, and every road piece and avenue with asphalt, kerbs, paving, drains, manholes, markings and zebra crossings, plus snow, slush and banks in winter. Each comes in day, dusk and night and joins its neighbours without seams. The coloured neon blobs no longer float over rendered shops, and smoke rises from the rendered chimneys. Re-render with `npm run render:tiles`, then `npm run packs`. Next: trees and parks.
+
+## 0.9.4: realistic buildings
+
+Homes, shops, offices and factories (all 12 groups, 16 looks each) and the hospital are now rendered pictures instead of shapes drawn by code: sunlight and shadows, soft shading in corners, brick, roof tiles, glass reflecting the sky, curtains, shopfronts, gardens, cars and lorries. Each one has its own dusk picture (low sun from the right, the first windows lighting up) and night picture (windows, signs and street lamps lit), plus a dark one for buildings without power. Rendered with `npm run render` (needs python3 with numpy, scipy and pillow), then `npm run packs`. Still to come: snow and autumn colours on these pictures, and the other service buildings.
+
+## 0.9.3: art at scale
+
+Packs can now hold thousands of pictures. Put PNGs in `art/<pack>/` (`looks/res.1/*.png`, `buildings/<key>/picture.png` + `building.json`, `replace/<id>.png`), run `npm run packs`, and the tool trims them, packs them into atlases and writes `public/content/packs/<pack>/pack.json` (included from `public/content/pack.json`). `npm run packs:check` only checks that every picture stays on its lot. `npm run gen:looks` redraws the starter set (112 looks). Details and the plan: "Art at scale" in CLAUDE.md.
 
 ## 0.7.1
 

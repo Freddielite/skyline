@@ -541,7 +541,8 @@ function make(w, h, ox, oy, fn, mode, lit = true, season = 0, sc = S) {
   const box = watch(ctx);
   const k = kit(ctx, mode, ox, oy, lit, season);
   fn(k);
-  return trim({ c, ox, oy, S: sc }, box);
+  const r = trim({ c, ox, oy, S: sc }, box); r.c._light = mode;      // 0.9.8: which light this picture is in (gl2d.setTint)
+  return r;
 }
 // Pictures are drawn on generous canvases, and on average about 70% of a building's canvas stayed transparent. That
 // empty space still filled the GPU's texture pages (which overflowed and thrashed in busy views on Pretty) and still
@@ -603,11 +604,15 @@ export const spriteBudget = { left: Infinity, made: 0 };
 let SEASON = 0;
 export function setSeason(s) { if (s === SEASON) return false; SEASON = s; return true; }
 export function getSeason() { return SEASON; }
+// 0.9.2: during a change of season each tile is drawn in its own season (tilefx.js), so the pictures are fetched with
+// the season set per tile. Only the renderer uses this, and it sets it back to the calendar's season after each pass.
+export function useSeason(s) { SEASON = s; }
 // A seasonal picture: while this season's copy isn't made yet (frame budget), keep showing another season's copy.
 // When the light changes (day, dusk, night) every picture has to be made again for the new light, a few per frame.
 // Until a building's new picture is ready, the one from the light before is shown, so nothing blinks out.
 // (Before 0.8.2 those buildings simply weren't drawn for a moment.)
-function otherLight(mode, f) { for (const m of [1, 0, 2]) { if (m === mode) continue; const v = f(m); if (v) return v; } return null; }
+// 0.9.8: the daytime picture is tried first: gl2d tints it to the light on screen
+function otherLight(mode, f) { for (const m of (mode === 0 ? [1, 2] : mode === 1 ? [0, 2] : [0, 1])) { if (m === mode) continue; const v = f(m); if (v) return v; } return null; }
 function seasonal(key, fn) { const v = memoLater(key + 's' + SEASON, fn); if (v) return v; for (let q = 0; q < 4; q++) { const o = cache.get(key + 's' + q); if (o) return o; } return null; }
 const SEASON_TINT = [null, ['#c8b26a', 0.28], ['#e4e9e6', 0.58], ['#b6e48a', 0.12]];   // 3 = spring: a fresher green
 const gtint = (c) => (SEASON_TINT[SEASON] ? mix(c, SEASON_TINT[SEASON][0], SEASON_TINT[SEASON][1]) : c);
@@ -626,8 +631,13 @@ function memoLater(key, fn) { const v = cache.get(key); if (v) return v; if (spr
 // shore: 0 inland, or the waterfront style (SHORE.POND / LAKE / SEA) from world.shore
 export function buildingSprite(kind, level, variant, mode, lit = true, shore = 0, hi = false) {
   lit = mode === 2 ? !!lit : true;
-  const pool = !shore && (variant & 8) && POOL.get(kind + '.' + level);       // content packs add pictures as extra looks (the second-palette half of the 16)
-  if (pool) return extSprite(pool[(variant & 7) % pool.length], mode, lit);
+  const pl = POOL.get(kind + '.' + level);                                      // content packs add pictures as extra looks (0.9.6: on waterfront lots too, so the city is all one style)
+  if (pl && (pl.all || (variant & 8)) && (kind !== T.IND || ((variant >> 4) & 3) === 0)) {
+    // homes and shops index the pool with bits 0-2 and 4-5 (32 looks); industry keeps bits 4-5 for its specialities (8 looks)
+    const i = kind === T.IND ? variant & 7 : (variant & 7) | (((variant >> 4) & 3) << 3), sp = extSprite(pl.list[i % pl.list.length], mode, lit);
+    if (sp) return sp;                                                         // while the pack's picture file is still loading the drawn picture stands in
+  }
+  if (kind !== T.IND) variant &= 15;                                            // bits 4-5 only pick pack looks: one drawn picture per look, not four
   const isFarm = kind === T.IND && ((variant >> 4) & 3) === 1, snow = SEASON === 2, base = `b${kind}${level}${variant}${mode}${lit ? 1 : 0}w${shore}${isFarm ? 'f' + SEASON : ''}`, key = snow ? base + 'S' : base, other = snow ? base : base + 'S';
   const fnMake = (sc) => () => {
     SNOW = snow ? 1 : 0;
@@ -658,6 +668,8 @@ export function zoneSprite(kind, mode) {
 const GRASS = [['#bcd58c', '#a7bf74', '#cbb978'], ['#afd487', '#97bd6e', '#c4c27c'], ['#a4d283', '#88bf68', '#b9d88f'], ['#99cc7c', '#7db662', '#b3d98b'], ['#8dc474', '#6faa58', '#a9d382'], ['#80ba6a', '#62a04f', '#9ccb78']];
 const DEEP = ['#62c1c3', '#47a8cc', '#3a91c4', '#2f7cb5'];
 export function terrainSprite(type, variant, mode, tone = 2) {
+  if (type === TERRAIN.GRASS && tilePack.grass) { const x = tileExt(`grass/t${tone <= 1 ? 0 : tone <= 3 ? 1 : 2}-v${String(variant & 15).padStart(2, '0')}`, mode); if (x) return x; }
+  else if (type === TERRAIN.SAND && tilePack.sand) { const x = tileExt(`sand/v${String(variant & 15).padStart(2, '0')}`, mode); if (x) return x; }
   return memo(`t${type}${variant}${mode}${tone}${type === TERRAIN.WATER ? '' : 's' + SEASON}`, () => make(64, 32, 32, 0, (k) => {
     const { P, ctx, C, line, poly } = k;
     const tile = [P(0, 0), P(1, 0), P(1, 1), P(0, 1)];
@@ -695,6 +707,7 @@ export function treeSprite(variant, mode) {
   }, mode, true, se)) || otherLight(mode, (m) => cache.get(`tr${variant}${m}s${SEASON}`));
 }
 export function roadSprite(mask, mode, avenue = false) {
+  if (tilePack.road) { const av = avenue && [1, 2, 4, 5, 8, 10].includes(mask); const x = tileExt(`road/m${mask}${av ? 'a' : ''}`, mode); if (x) return x; }
   return memo(`r${mask}${mode}${avenue ? 'a' : ''}`, () => make(64, 32, 32, 0, (k) => {
     const { P, path, ctx, C, line, poly } = k;
     const hw = 0.36, a = 0.5 - hw, b = 0.5 + hw;
@@ -1515,7 +1528,7 @@ SVC_SPR[31] = [transferStation, 1, 1, 70]; SVC_SPR[32] = [recycleComplex, 3, 3, 
 SVC_SPR[28] = [gasPlant, 3, 3, 150]; SVC_SPR[29] = [solarFarm, 3, 3, 60]; SVC_SPR[30] = [nuclearPlant, 4, 4, 130];
 export function serviceSprite(id, mode, lit = true, face = 0, hi = false) {
   lit = mode === 2 ? !!lit : true;
-  const ex = EXT.get('s' + id); if (ex) return extSprite(ex, mode, lit);     // a picture from a content pack replaces (or supplies) the drawn one
+  const ex = EXT.get('s' + id), xs = ex && extSprite(ex, mode, lit); if (xs) return xs;     // a picture from a content pack replaces (or supplies) the drawn one
   const e = SVC_SPR[id], pad = e[4] || 0, key = `s${id}${mode}${lit ? 1 : 0}${pad ? 'f' + face : ''}`;
   const fnMake = (sc) => () => {
     const [fn, fw0, fd0, hh] = e, fw = fw0 + 2 * pad, fd = fd0 + 2 * pad;     // shore buildings get a bigger canvas for the part over the water
@@ -1544,7 +1557,8 @@ function mipMake(sp, level, key) {
   const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(src.c.width / 2)); c.height = Math.max(1, Math.round(src.c.height / 2));
   const x = c.getContext('2d'); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
   x.drawImage(src.c, 0, 0, c.width, c.height);
-  return (sp[key] = { c, ox: sp.ox, oy: sp.oy, S: src.S * (c.width / src.c.width) });
+  c._light = sp.c._light;
+  return (sp[key] = { c, ox: sp.ox, oy: sp.oy, S: src.S * (c.width / src.c.width), pack: sp.pack, smoke: sp.smoke });
 }
 
 // ---------- bridges ----------
@@ -1586,16 +1600,83 @@ export function bridgeTop(axis, endN, endF, mode) {
   }, mode));
 }
 
-// ---- content packs: pictures loaded from files (see src/game/content.js) ----
-// A sprite is { img, ox, oy, S, id }: ox/oy are the footprint's back corner in picture pixels / S, like the drawn ones.
+// ---- content packs: pictures loaded from files (see src/game/content.js and "Art at scale" in CLAUDE.md) ----
+// A pack picture is { ref|img, fx, fy, fw, fh, ox, oy, S, id }: a frame of an atlas picture (ref, loaded when first needed)
+// or a whole loaded image (img). ox/oy: the footprint's back corner in picture pixels / S, like the drawn ones.
 const EXT = new Map(), POOL = new Map();
+export const packHooks = { loaded: null };               // the game sets this: called when an atlas finishes loading, to redraw
 export function registerSprite(key, spr) { EXT.set(key, spr); }
-export function registerPool(kind, level, list) { POOL.set(kind + '.' + level, list); }
-// One day picture serves all three lightings: dusk and night are painted over it the way tint() does for drawn sprites.
+export function registerPool(kind, level, list, all) {
+  const k = kind + '.' + level, p = POOL.get(k);
+  if (p) { p.list.push(...list); p.all = p.all || !!all; } else POOL.set(k, { list: [...list], all: !!all });
+}
+// 0.9.5: rendered ground tiles: 'grass/t1-v05-s0' (tone group 0-2, variant 0-15 = (x & 3) + 4 (y & 3), season),
+// 'sand/v05-s0', 'road/m10-s0' and 'road/m10a-s2' (avenue). Seasons a pack leaves out fall back to s0.
+const TILES = new Map();
+export const tilePack = { grass: false, sand: false, road: false };
+export function registerTile(key, spr) { TILES.set(key, spr); const k = key.split('/')[0]; if (k in tilePack) tilePack[k] = true; }
+let tileSweep = 0;
+function tileExt(name, mode) {
+  const e = TILES.get(name + '-s' + SEASON) || TILES.get(name + '-s0'); if (!e) return null;
+  const now = performance.now(); if (e.ref) e.ref.used = now; if (e.lights) for (const k in e.lights) e.lights[k].used = now;
+  if (now - tileSweep > 5000) {                   // another season's ground not drawn for 30 s: free its atlases (they reload if needed)
+    tileSweep = now;
+    for (const a of atlases.values()) if (a.tile && a.state === 2 && a.season !== SEASON && a.season !== 0 && now - (a.used || 0) > 30000) { a.img = null; a.state = 0; }
+  }
+  return extSprite(e, mode, true);
+}
+const avgCache = new Map();
+export function tileAverage(type, mode) {            // the mean colour of a rendered ground tile, for soft grass/sand edges
+  const key = type + ':' + mode + ':' + SEASON; if (avgCache.has(key)) return avgCache.get(key);
+  const sp = type === TERRAIN.SAND ? (tilePack.sand && tileExt('sand/v00', mode)) : (tilePack.grass && tileExt('grass/t1-v00', mode));
+  if (!sp || !sp.pack || sp.tinted) return null;
+  try {
+    const d = sp.c.getContext('2d').getImageData(0, 0, sp.c.width, sp.c.height).data; let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 16) if (d[i + 3] > 200) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    const v = n ? [r / n, g / n, b / n] : null; if (v) avgCache.set(key, v); return v;
+  } catch (e) { return null; }
+}
+export const poolSizes = () => Object.fromEntries([...POOL].map(([k, p]) => [k, p.list.length]));
+const atlases = new Map();
+export function atlasRef(url) { let a = atlases.get(url); if (!a) { a = { url, img: null, state: 0, wait: [] }; atlases.set(url, a); } return a; }
+export function loadAtlas(a) {                           // state 0 idle, 1 loading, 2 ready, 3 failed
+  return new Promise((ok) => {
+    if (a.state >= 2) { ok(a.state === 2); return; }
+    a.wait.push(ok);
+    if (a.state === 1) return;
+    a.state = 1; const i = new Image();
+    i.onload = () => { a.img = i; a.state = 2; for (const f of a.wait.splice(0)) f(true); packHooks.loaded && packHooks.loaded(a); };
+    i.onerror = () => { a.state = 3; for (const f of a.wait.splice(0)) f(false); };
+    i.src = a.url;
+  });
+}
+const wantAtlas = (a) => { if (a.state === 0) loadAtlas(a); return a.state === 2; };
+// A pack picture in the light being shown. Packs rendered per light (0.9.4: e.lights, atlases for dusk, night and night
+// without power) are cut straight from that light's atlas. Otherwise, or while that atlas is still loading, the day
+// picture is used with dusk or night painted over it, the way tint() does for drawn sprites.
+// 0.9.7: atlases of a light are freed once nothing has used them for 15 s, instead of the moment another light is
+// asked for. The game asks for the next light's pictures ahead of a change (renderer.warm) while still drawing the
+// current one, and dropping on every switch made the atlases reload over and over around each change.
+let packSweep = 0;
+function usePackLight() {
+  const now = performance.now(); if (now - packSweep < 4000) return; packSweep = now;
+  for (const a of atlases.values()) if (a.light != null && !a.tile && a.state === 2 && now - (a.used || 0) > 15000) { a.img = null; a.state = 0; }
+}
 function extSprite(e, mode, lit) {
   const key = `x${e.id}_${mode}${lit ? 1 : 0}`; let v = cache.get(key); if (v) return v;
-  const c = document.createElement('canvas'); c.width = e.img.width; c.height = e.img.height;
-  const g = c.getContext('2d'); g.drawImage(e.img, 0, 0);
-  if (mode) { g.globalCompositeOperation = 'source-atop'; g.fillStyle = mode === 2 ? (lit ? 'rgba(14,26,68,.46)' : 'rgba(14,26,68,.6)') : 'rgba(255,138,61,.2)'; g.fillRect(0, 0, c.width, c.height); if (mode === 1) { g.fillStyle = 'rgba(0,0,0,.07)'; g.fillRect(0, 0, c.width, c.height); } }
-  v = { c, ox: e.ox, oy: e.oy, S: e.S }; cache.set(key, v); return v;
+  const L = mode === 1 ? 1 : mode === 2 ? (lit ? 2 : 3) : 0, lref = e.lights && e.lights[L];
+  if (e.lights) { const now = performance.now(); if (lref) lref.used = now; if (e.ref) e.ref.used = now; usePackLight(); }
+  let img = e.img, own = false;
+  if (lref && wantAtlas(lref)) { img = lref.img; own = true; }
+  else {
+    if (lref) { v = cache.get(key + 't'); if (v) return v; }           // made earlier while this light's atlas loads
+    if (e.ref) { if (!wantAtlas(e.ref)) return null; img = e.ref.img; }
+  }
+  const fw = e.fw || img.width, fh = e.fh || img.height;
+  const c = document.createElement('canvas'); c.width = fw; c.height = fh; c._light = mode;
+  const g = c.getContext('2d'); g.drawImage(img, e.fx || 0, e.fy || 0, fw, fh, 0, 0, fw, fh);
+  if (mode && !own) { g.globalCompositeOperation = 'source-atop'; g.fillStyle = mode === 2 ? (lit ? 'rgba(14,26,68,.56)' : 'rgba(14,26,68,.62)') : 'rgba(255,138,61,.2)'; g.fillRect(0, 0, c.width, c.height); if (mode === 1) { g.fillStyle = 'rgba(0,0,0,.2)'; g.fillRect(0, 0, c.width, c.height); } }
+  v = { c, ox: e.ox, oy: e.oy, S: e.S, pack: true, smoke: e.smoke || null, tinted: !!(lref && !own) };
+  if (lref && !own) cache.set(key + 't', v); else { cache.set(key, v); cache.delete(key + 't'); }
+  spriteBudget.made++; return v;
 }

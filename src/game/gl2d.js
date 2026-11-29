@@ -110,12 +110,13 @@ uniform vec2 u_res;
 out highp vec2 v_uv; flat out float v_t; out vec4 v_c;
 void main() { v_uv = a_uv; v_t = a_t; v_c = a_c; gl_Position = vec4(a_p.x / u_res.x * 2.0 - 1.0, 1.0 - a_p.y / u_res.y * 2.0, 0.0, 1.0); }`;
 // The texture slot carries a few effect flags on top: +8 additive ("lighter"), +16 animated water surface,
-// +32 rippled reflection.
+// +32 rippled reflection, +64 a daytime picture standing in for another light (tinted here, see setTint).
 const FS = `#version 300 es
 precision mediump float;
 in highp vec2 v_uv; flat in float v_t; in vec4 v_c;
 uniform sampler2D u_t0, u_t1, u_t2, u_t3, u_t4, u_t5, u_t6;
 uniform highp float u_time; uniform vec4 u_sun; uniform float u_tiles; uniform vec4 u_sky; uniform highp vec2 u_res;
+uniform vec3 u_ta, u_tb;                                                  // 0.9.8: day picture -> this light: rgb * u_ta + u_tb * alpha
 out vec4 o;
 vec4 tex(int i, highp vec2 uv) {
   if (i == 0) return texture(u_t0, uv); if (i == 1) return texture(u_t1, uv); if (i == 2) return texture(u_t2, uv);
@@ -124,12 +125,14 @@ vec4 tex(int i, highp vec2 uv) {
 }
 void main() {
   float t = v_t;
+  bool tn = t > 63.5; if (tn) t -= 64.0;
   bool wob = t > 31.5; if (wob) t -= 32.0;
   bool wat = t > 15.5; if (wat) t -= 16.0;
   bool add = t > 7.5; if (add) t -= 8.0;
   highp vec2 uv = v_uv;
   if (wob) uv.x += sin(gl_FragCoord.y * 0.42 + u_time * 2.2) * 0.0011;      // a reflection broken up by small waves
   vec4 c = tex(int(t + 0.5), uv) * v_c;
+  if (tn) c.rgb = c.rgb * u_ta + u_tb * c.a;
   if (wat) {
     highp vec2 p = v_uv * u_tiles;                                            // tile coordinates across the whole sea
     float a = sin(p.x * 1.9 + p.y * 0.6 + u_time * 0.9) + sin(p.y * 2.3 - p.x * 0.5 - u_time * 0.7);
@@ -174,6 +177,7 @@ export class GLContext2D {
     if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
     gl.useProgram(pr);
     this.uRes = gl.getUniformLocation(pr, 'u_res'); this.uTime = gl.getUniformLocation(pr, 'u_time'); this.uSun = gl.getUniformLocation(pr, 'u_sun'); this.uTiles = gl.getUniformLocation(pr, 'u_tiles'); this.uSky = gl.getUniformLocation(pr, 'u_sky');
+    this.uTa = gl.getUniformLocation(pr, 'u_ta'); this.uTb = gl.getUniformLocation(pr, 'u_tb'); gl.uniform3f(this.uTa, 1, 1, 1); gl.uniform3f(this.uTb, 0, 0, 0); this.tintOn = false;
     gl.uniform1f(this.uTime, 0); gl.uniform4f(this.uSun, 0, 0, 0, 0); gl.uniform1f(this.uTiles, 96); gl.uniform4f(this.uSky, 0, 0, 0, 0);
     for (let i = 0; i <= 6; i++) gl.uniform1i(gl.getUniformLocation(pr, 'u_t' + i), i);
     this.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
@@ -184,6 +188,7 @@ export class GLContext2D {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
     this.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     this.pages = []; this.entries = new WeakMap(); this.solos = new WeakMap(); this.solo = null;
+    this.snap = null;                                       // the change-of-light copy (made again after a lost context)
     this.newPage();                                         // page 0 always exists: it holds the white texel for plain shapes
     this.dummy = this.pages[0].tex;
     for (let i = 1; i <= 6; i++) { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, this.dummy); }
@@ -288,6 +293,18 @@ export class GLContext2D {
     if (this.soloBound !== e.tex) { gl.activeTexture(gl.TEXTURE0 + SOLO_UNIT); gl.bindTexture(gl.TEXTURE_2D, e.tex); this.soloBound = e.tex; }
     return e;
   }
+  // 0.9.8: while a new light's pictures are still being made, the daytime picture of the same thing stands in. Pictures are
+  // tagged with the light they were made for (canvas._light); a daytime one drawn in dusk or night is tinted here, on the
+  // graphics chip, the way tint() in util.js colours a drawn picture (dusk: x * 0.64 + warm; night: x * 0.34 + navy), so
+  // nothing shows up pale for a moment. mode: 0 day (no tint), 1 dusk, 2 night.
+  setTint(mode) {
+    if (this.lost) return;
+    const on = mode > 0; if (on === this.tintOn && this.tintMode === mode) return;
+    this.flush(); const gl = this.gl; this.tintOn = on; this.tintMode = mode;
+    if (mode === 1) { gl.uniform3f(this.uTa, 0.64, 0.64, 0.64); gl.uniform3f(this.uTb, 0.16, 0.0866, 0.0383); }
+    else if (mode === 2) { gl.uniform3f(this.uTa, 0.34, 0.34, 0.34); gl.uniform3f(this.uTb, 0.0362, 0.0673, 0.176); }
+    else { gl.uniform3f(this.uTa, 1, 1, 1); gl.uniform3f(this.uTb, 0, 0, 0); }
+  }
   // Light for the water effects: time drives the waves, sun is the colour and strength of the glints.
   setLight(time, r, g, b, a, tiles, sky) {
     this.flush(); const gl = this.gl;
@@ -344,6 +361,51 @@ export class GLContext2D {
     this.quad(0, 0, this.canvas.width, this.canvas.height, 0, 1, 1, 0, SOLO_UNIT, pack(255, 255, 255, 1));
     this.m = m;
   }
+  // ---------- change of light (0.9.1) ----------
+  // A copy of what is on the screen right now, in the old light, so the new light can fade in under it instead of
+  // cutting. Copied straight from the screen on the GPU (no read-back to the CPU), so it costs next to nothing.
+  snapTake() {
+    if (this.lost || this.inLayer) return false;
+    this.flush(); const gl = this.gl, W = this.canvas.width, H = this.canvas.height;
+    if (!this.snap) {
+      const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + SOLO_UNIT); gl.bindTexture(gl.TEXTURE_2D, tex);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      this.snap = { tex, ok: false };
+    }
+    if (this.solo === this.snap.tex) this.solo = null;
+    gl.activeTexture(gl.TEXTURE0 + SOLO_UNIT); gl.bindTexture(gl.TEXTURE_2D, this.snap.tex); this.soloBound = this.snap.tex;
+    while (gl.getError() !== gl.NO_ERROR) { /* clear old errors */ }
+    gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGB, 0, 0, W, H, 0);   // the screen has no alpha (alpha: false), so RGB
+    this.snap.ok = gl.getError() === gl.NO_ERROR;
+    return this.snap.ok;
+  }
+  // Draw that copy at (x, y, w, h) in user space (current transform), faded to `alpha`. Upside down like the layer.
+  drawSnap(x, y, w, h, alpha, feather = 0) {
+    if (this.lost || !this.snap || !this.snap.ok || alpha <= 0) return;
+    if (this.solo !== this.snap.tex) { this.flush(); this.solo = this.snap.tex; }
+    const gl = this.gl; if (this.soloBound !== this.snap.tex) { gl.activeTexture(gl.TEXTURE0 + SOLO_UNIT); gl.bindTexture(gl.TEXTURE_2D, this.snap.tex); this.soloBound = this.snap.tex; }
+    const a = Math.min(1, alpha);
+    // 0.9.8: when the map has moved since the copy was taken, its edges lie inside the screen. Those edges fade out softly
+    // (over `feather` units) instead of ending in a hard line between the old light and the new one.
+    if (feather > 0) {
+      const m = this.m, W = this.canvas.width, H = this.canvas.height;
+      const X0 = m[0] * x + m[4], X1 = m[0] * (x + w) + m[4], Y0 = m[3] * y + m[5], Y1 = m[3] * (y + h) + m[5];
+      const eL = Math.min(X0, X1) > 2, eR = Math.max(X0, X1) < W - 2, eT = Math.min(Y0, Y1) > 2, eB = Math.max(Y0, Y1) < H - 2;
+      if (eL || eR || eT || eB) {
+        const f = Math.min(feather, w / 3, h / 3);
+        const xs = [x, x + (eL ? f : 0), x + w - (eR ? f : 0), x + w], ys = [y, y + (eT ? f : 0), y + h - (eB ? f : 0), y + h];
+        const ax = [eL ? 0 : 1, 1, 1, eR ? 0 : 1], ay = [eT ? 0 : 1, 1, 1, eB ? 0 : 1];
+        this.room(54);
+        const V = (i, j) => this.vert(m[0] * xs[i] + m[4], m[3] * ys[j] + m[5], (xs[i] - x) / w, 1 - (ys[j] - y) / h, SOLO_UNIT, pack(255, 255, 255, a * ax[i] * ay[j]));
+        for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+          if (xs[i + 1] <= xs[i] || ys[j + 1] <= ys[j]) continue;
+          V(i, j); V(i + 1, j); V(i + 1, j + 1); V(i, j); V(i + 1, j + 1); V(i, j + 1);
+        }
+        return;
+      }
+    }
+    this.quad(x, y, w, h, 0, 1, 1, 0, SOLO_UNIT, pack(255, 255, 255, a));
+  }
   // Limit drawing to a box (canvas units, current transform without rotation); returns false if nothing was set.
   scissor(x0, y0, x1, y1) {
     if (this.lost) return false;
@@ -378,6 +440,11 @@ export class GLContext2D {
     this.n = 0;
   }
   vert(x, y, u, v, slot, col) {
+    if (this.solidCut && this.cb) {                         // 0.9.2: shapes respect clipBox too (see clipSolid)
+      const b = this.tb || (this.tb = []); b.push(x, y, u, v, slot, col);
+      if (b.length === 18) { this.cutTri(b); b.length = 0; }
+      return;
+    }
     if (this.n >= MAX_VERTS) this.flush();
     const o = this.n * STRIDE; this.f32[o] = x; this.f32[o + 1] = y; this.f32[o + 2] = u; this.f32[o + 3] = v; this.f32[o + 4] = slot; this.u32[o + 5] = col; this.n++;
   }
@@ -586,7 +653,7 @@ export class GLContext2D {
     if (e === undefined) { dx = a; dy = b; dw = c === undefined ? sw : c; dh = d === undefined ? sh : d; }
     else { sx = a; sy = b; sw = c; sh = d; dx = e; dy = f; dw = g; dh = h; }
     const al = this.globalAlpha; if (al <= 0 || dw === 0 || dh === 0) return;
-    const en = this.entry(img), col = pack(255, 255, 255, al), slot = en.slot + this.add + this.fx;
+    const en = this.entry(img), col = pack(255, 255, 255, al), slot = en.slot + this.add + this.fx + (this.tintOn && img._light === 0 && !this.add ? 64 : 0);
     const u0 = en.u0 + sx * en.su, v0 = en.v0 + sy * en.sv, u1 = en.u0 + (sx + sw) * en.su, v1 = en.v0 + (sy + sh) * en.sv;
     const cb = this.cb, m = this.m;
     if (cb && m[1] === 0 && m[2] === 0) {                   // clipped on the CPU: cut the rectangle and its picture coordinates
@@ -611,7 +678,24 @@ export class GLContext2D {
     this.cb = [Math.floor(Math.min(ax, bx)), Math.floor(Math.min(ay, by)), Math.ceil(Math.max(ax, bx)), Math.ceil(Math.max(ay, by))];
     return true;
   }
-  noClipBox() { this.cb = null; }
+  noClipBox() { this.cb = null; if (this.tb) this.tb.length = 0; }
+  // One triangle of a shape (fill, stroke, rectangle, gradient) cut to the clip box. Shapes are one colour (or close to
+  // it), so the cut triangle keeps the first corner's colour and texel.
+  cutTri(b) {
+    const cb = this.cb; let x0 = Math.min(b[0], b[6], b[12]), x1 = Math.max(b[0], b[6], b[12]), y0 = Math.min(b[1], b[7], b[13]), y1 = Math.max(b[1], b[7], b[13]);
+    const u = b[2], v = b[3], slot = b[4], col = b[5], keep = this.solidCut;
+    this.solidCut = 0;
+    if (x0 >= cb[0] && x1 <= cb[2] && y0 >= cb[1] && y1 <= cb[3]) {          // wholly inside: as it is
+      this.room(3); this.vert(b[0], b[1], u, v, slot, b[5]); this.vert(b[6], b[7], b[8], b[9], b[10], b[11]); this.vert(b[12], b[13], b[14], b[15], b[16], b[17]);
+    } else if (!(x1 <= cb[0] || x0 >= cb[2] || y1 <= cb[1] || y0 >= cb[3])) {
+      let p = [b[0], b[1], 0, b[6], b[7], 0, b[12], b[13], 0];
+      p = clipPoly(p, (x) => x - cb[0]); if (p.length >= 9) p = clipPoly(p, (x) => cb[2] - x);
+      if (p.length >= 9) p = clipPoly(p, (x, y) => y - cb[1]); if (p.length >= 9) p = clipPoly(p, (x, y) => cb[3] - y);
+      const n = p.length / 3;
+      if (n >= 3) { this.room((n - 2) * 3); for (let j = 1; j < n - 1; j++) { this.vert(p[0], p[1], u, v, slot, col); this.vert(p[j * 3], p[j * 3 + 1], u, v, slot, col); this.vert(p[j * 3 + 3], p[j * 3 + 4], u, v, slot, col); } }
+    }
+    this.solidCut = keep;
+  }
   // one rectangle (in user space) as two triangles, without making any garbage
   quad(dx, dy, dw, dh, u0, v0, u1, v1, slot, col) {
     const m = this.m, a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], x1 = dx + dw, y1 = dy + dh;
@@ -641,6 +725,17 @@ export class GLContext2D {
   }
   strokeText() {}
   measureText(s) { if (!probe) probe = document.createElement('canvas').getContext('2d'); probe.font = this.font; return probe.measureText(s); }
+}
+
+// 0.9.2: clipBox used to cut pictures only, so shapes redrawn inside a clip box (cones, barriers, benches, flags, the
+// give-way lines) were drawn whole and landed on top of buildings standing in front. Now shapes are cut as well.
+for (const name of ['fill', 'stroke', 'fillGradient']) {
+  const f = GLContext2D.prototype[name];
+  GLContext2D.prototype[name] = function (...a) { if (!this.cb) return f.apply(this, a); this.solidCut = (this.solidCut | 0) + 1; try { return f.apply(this, a); } finally { this.solidCut--; if (this.tb) this.tb.length = 0; } };
+}
+{
+  const f = GLContext2D.prototype.fillRect;
+  GLContext2D.prototype.fillRect = function (...a) { if (!this.cb || this.fillStyle instanceof Pattern) return f.apply(this, a); this.solidCut = (this.solidCut | 0) + 1; try { return f.apply(this, a); } finally { this.solidCut--; if (this.tb) this.tb.length = 0; } };
 }
 
 // Pick the drawing engine for the main view: the graphics chip when possible, the plain 2D canvas otherwise.
