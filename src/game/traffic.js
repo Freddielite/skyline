@@ -98,7 +98,7 @@ export function followPass(list) {
         const u = list[j];
         if (u.dx !== v.dx || u.dy !== v.dy) continue;
         const rx = u.px - v.px, ry = u.py - v.py, ahead = rx * v.dx + ry * v.dy;
-        if (ahead <= 0 || ahead > (u.bus || v.bus ? 0.5 : 0.34)) continue;
+        if (ahead <= 0 || ahead > (u.bus || v.bus ? 0.62 : 0.5)) continue;       // 0.9.14: a little more room, as vehicles now brake instead of stopping dead
         if (Math.abs(rx * v.dy) + Math.abs(ry * v.dx) > 0.12) continue;
         v.hold = true; break;
       }

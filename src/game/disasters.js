@@ -1,6 +1,8 @@
 // Disasters: fires (fought by fire stations and trucks), tornadoes and UFO raids.
 import { N, T } from './world.js';
 import { BT } from './buildings.js';
+import { polyLane } from './lane.js';
+const RLN = {};
 
 const ZONE = new Set([T.RES, T.COM, T.IND]);
 export const LEVELS = [0, 1, 2.5, 5];         // Off, Rare, Normal, Chaos
@@ -95,10 +97,9 @@ export class Disasters {
         if (r.back) { this.responders.splice(k, 1); continue; }
         const f = this.fires.get(r.target); if (f) f.dous = true; r.wait = 7; r.seg = p.length - 2; r.t = 1; continue;
       }
-      const A = p[r.seg], B = p[r.seg + 1], ax = B[0] - A[0], ay = B[1] - A[1];
-      if (Math.abs(ax) >= Math.abs(ay)) { r.dx = Math.sign(ax) || 1; r.dy = 0; } else { r.dx = 0; r.dy = Math.sign(ay) || 1; }
-      const edge = r.seg === 0 || r.seg === p.length - 2, off = edge ? 0 : 0.13;
-      r.px = A[0] + ax * r.t - r.dy * off; r.py = A[1] + ay * r.t + r.dx * off;
+      const first = r.seg === 0, last = r.seg === p.length - 2, kk = first && last ? 0 : first ? r.t * r.t * (3 - 2 * r.t) : last ? 1 - r.t * r.t * (3 - 2 * r.t) : 1;   // 0.9.14: rounded corners, lane eases in (lane.js)
+      const L = polyLane(p, r.seg, r.t, 0.13 * kk, RLN);
+      r.px = L.x; r.py = L.y; r.dx = L.dx; r.dy = L.dy; r.ang = L.ang;
     }
   }
 

@@ -20,6 +20,7 @@ import { followPass } from './traffic.js';
 import { Life } from './life.js';
 import { Services } from './services.js';
 import { clamp, mulberry32 } from './util.js';
+import { personInfo, quote as citizenQuote } from './citizens.js';
 import { spriteBudget, setSeason, getSeason, packHooks } from './sprites.js';
 import { seasonStep, snowFalling } from './tilefx.js';
 const SEASON_OF = [2, 2, 3, 3, 3, 0, 0, 0, 1, 1, 1, 2];   // by month: winter Dec-Feb, spring Mar-May (blossom), summer Jun-Aug, autumn Sep-Nov
@@ -204,7 +205,7 @@ export class Game {
   }
   setTool(t) { this.tool = t; this.preview = null; this.drag = null; this.tunnelFrom = -1; if (t) this.clearSel(); }
   setJunction(x, y, v) { this.sim.setJunction(x, y, v); this.dirtySave = true; this.audio.play('tap'); }
-  clearSel() { this.selTile = null; this.sel = null; if (this.overlay === 'trips') this.overlay = null; }
+  clearSel() { this.selTile = null; this.sel = null; this.person = null; if (this.overlay === 'trips') this.overlay = null; }
   // Advisors' "Show on map": go to a tile, select it (the Inspector opens) and keep the given view.
   showAt(x, y, view) {
     if (!this.world.inb(x, y)) return;
@@ -280,13 +281,36 @@ export class Game {
       fund: FUND_GROUPS.map((k) => ({ k, name: FUND_NAME[k], v: s.fund[k] })),
       trade: { ...s.trade, income: s.tradeIncome || 0, cost: s.tradeCost || 0, linked: s.hwRoads > 0, pSpare: (s.uDiag && s.uDiag.pSpare) || 0, wSpare: (s.uDiag && s.uDiag.wSpare) || 0, wasteOut: s.wasteOut || 0, rates: TRADE } };
   }
+  logErr(tag, e) {
+    const key = tag + ':' + (e && e.message); const E = (globalThis.__skylineErrors = globalThis.__skylineErrors || {});
+    if (!E[key]) { E[key] = { n: 0, stack: String(e && e.stack).split('\n').slice(0, 4).join(' | ') }; try { console.error('[skyline] ' + key, e); } catch (x) { /* no console */ } }
+    E[key].n++;
+  }
   inspectInfo() {
+    if (this.person) { const pi = personInfo(this, this.person.a); if (pi) return pi; this.person = null; }       // 0.9.11: a tapped citizen
     if (!this.selTile) return null;
     const info = this.sim.inspect(this.selTile.x, this.selTile.y);
     this.sel = info ? { x: info.x, y: info.y, w: info.w, d: info.d } : null;
     return info;
   }
+  // 0.9.11: the nearest citizen on foot (or at the wheel) under a tap, if one is close enough to have been meant
+  personAt(p) {
+    const z = this.cam.zoom; if (z < 0.5 || !this.agents) return null;
+    const R = Math.max(18, 15 * z); let best = null, bd = R;
+    for (const lst of [this.agents.walkers, this.agents.drivers]) for (const a of lst) {
+      if (!a.home) continue;
+      const X = (a.px - a.py) * 32 * z + this.cam.x, Y = (a.px + a.py) * 16 * z + this.cam.y - 7 * z, d = Math.hypot(X - p.x, Y - p.y);
+      if (d < bd) { bd = d; best = a; }
+    }
+    return best ? { a: best } : null;
+  }
   inspectAt(p) {
+    const who = this.personAt(p);
+    if (who) {
+      if (this.person && this.person.a === who.a) { this.clearSel(); return; }       // tapping them again closes the card
+      this.selTile = null; this.sel = null; this.person = who; return;
+    }
+    this.person = null;
     const t = this.toTile(p.x, p.y);
     if (!this.world.inb(t.x, t.y)) { this.clearSel(); return; }
     const info = this.sim.inspect(t.x, t.y);
@@ -525,7 +549,9 @@ export class Game {
       if (!document.hidden && raw < 1) this.trackFrame(raw * 1000, now);
       const st = this.renderer.ctx.stat, m0 = spriteBudget.made, u0 = st ? st.uploads : 0, p0 = st ? st.upPx : 0, r0 = st ? st.recycles : 0, s0 = st ? st.solo : 0, t0 = performance.now();
       let t1 = t0;
-      try { this.update(dt); t1 = performance.now(); this.renderer.draw(now / 1000); } catch (e) { if (!this.drawErr) { this.drawErr = true; console.error(e); } }
+      try { this.update(dt); } catch (e) { this.logErr('update', e); }            // 0.9.16: a failing update no longer freezes the picture
+      t1 = performance.now();
+      try { this.renderer.draw(now / 1000); } catch (e) { this.logErr('draw', e); }
       const t2 = performance.now();
       this.bench(t2 - t0, raw * 1000, now);
       if (raw * 1000 > iv + 34 && this.runT > 3 && !document.hidden && raw < 1) {          // a stutter: note what happened in this frame and the one before
@@ -658,6 +684,10 @@ export class Game {
     this.ambient.update(live > 0 ? dt : 0, this.mode);
     if (!this.life) this.life = new Life(this);
     this.life.update(live > 0 ? dt : 0);                                  // people at parks, beaches, piers and on the dirt tracks
+    if (!this.menu && !this.fast && live > 0) {                           // 0.9.11: now and then a citizen says what is on their mind
+      this.quoteT = (this.quoteT === undefined ? 40 : this.quoteT) + dt;
+      if (this.quoteT > 150) { this.quoteT = 0; const q = citizenQuote(this); if (q) this.sim.pushNews(q); }
+    }
     this.fleet.update(live > 0 ? dt : 0, s.pop);
     this.ships.update(live > 0 ? dt : 0, s);
     // congestion map: smoothed vehicle count per road tile

@@ -3,6 +3,8 @@ import { N, T } from './world.js';
 import { BT } from './buildings.js';
 import { POP_CAP, COM_CAP, IND_CAP } from './sim.js';
 import { mustStop } from './traffic.js';
+import { polyLane } from './lane.js';
+const LN = {};                                   // scratch for lane.js
 
 const D4 = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const WALK = 0.55, DRIVE = 1.7, CAR_ABOVE = 7;       // tiles per second, trip length (tiles) above which people drive
@@ -175,9 +177,16 @@ export class Agents {
     }
   }
 
-  move(a, dist, abs) {
+  move(a, dist, abs, dt = 0.016) {
     const p = a.pts;
-    if (a.hold && !a.ped) dist = 0;                                   // queueing behind another vehicle
+    if (!a.ped) {                                                     // 0.9.14: vehicles speed up and brake smoothly, and slow for corners
+      let want = a.hold ? 0 : 1;
+      const A0 = p[a.seg], B0 = p[a.seg + 1], len0 = Math.hypot(B0[0] - A0[0], B0[1] - A0[1]) || 0.001, s0 = a.t * len0;
+      if ((a.seg > 0 && s0 < 0.5) || (a.seg + 2 < p.length && len0 - s0 < 0.5)) want = Math.min(want, 0.6);           // in a corner
+      if (!a.hold && a.seg + 1 < p.length - 1 && a.t > 0.1 && a.t <= 0.46 && mustStop(this.w, Math.floor(B0[0]), Math.floor(B0[1]), Math.sign(B0[0] - A0[0]), Math.sign(B0[1] - A0[1]), this.sigT, a)) want = Math.min(want, Math.max(0.1, (0.46 - a.t) * len0 / 0.4));   // roll up to a red light
+      a.v = a.v === undefined ? want : a.v + Math.max(-6 * dt, Math.min(1.6 * dt, want - a.v));
+      dist *= a.v;
+    }
     while (dist > 0 && a.pts) {
       const A = p[a.seg], B = p[a.seg + 1], len = Math.hypot(B[0] - A[0], B[1] - A[1]) || 0.001, left = (1 - a.t) * len;
       if (!a.ped && a.seg + 1 < p.length - 1 && a.t <= 0.46 && (1 - a.t) * len > 0) {      // stop line before a red signal
@@ -188,10 +197,10 @@ export class Agents {
       else { dist -= left; a.seg++; a.t = 0; if (a.seg >= p.length - 1) { this.arrive(a, abs); return; } }
     }
     if (!a.pts) return;
-    const A = p[a.seg], B = p[a.seg + 1], ax = B[0] - A[0], ay = B[1] - A[1];
-    if (Math.abs(ax) >= Math.abs(ay)) { a.dx = Math.sign(ax) || 1; a.dy = 0; } else { a.dx = 0; a.dy = Math.sign(ay) || 1; }
-    const edge = a.seg === 0 || a.seg === p.length - 2, off = edge ? 0 : (a.ped ? a.side * 0.43 : 0.13);
-    a.px = A[0] + ax * a.t - a.dy * off; a.py = A[1] + ay * a.t + a.dx * off;
+    // 0.9.14: rounded corners, and the lane eases in from the building door instead of jumping sideways (lane.js)
+    const first = a.seg === 0, last = a.seg === p.length - 2, k = first && last ? 0 : first ? a.t * a.t * (3 - 2 * a.t) : last ? 1 - a.t * a.t * (3 - 2 * a.t) : 1;
+    const L = polyLane(p, a.seg, a.t, (a.ped ? a.side * 0.43 : 0.13) * k, LN);
+    a.px = L.x; a.py = L.y; a.dx = L.dx; a.dy = L.dy; a.ang = L.ang;
   }
 
   wander(a, dt) {
@@ -215,7 +224,7 @@ export class Agents {
     for (const a of this.list) {
       if (a.work) emp++;
       if (dt > 0) {
-        if (a.pts) this.move(a, a.speed * dt, abs);
+        if (a.pts) this.move(a, a.speed * dt, abs, dt);
         else this.think(a, hour, day, abs);
         if (a.idle) this.wander(a, dt);
       }

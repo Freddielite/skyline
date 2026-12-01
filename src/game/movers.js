@@ -2,6 +2,8 @@
 // and out of the map. When new homes fill up, vans come in from the highway to them.
 import { N } from './world.js';
 import { mustStop } from './traffic.js';
+import { tileLane } from './lane.js';
+const MLN = {};
 
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const MAX_ACTIVE = 22;          // vans on the map at once
@@ -54,10 +56,8 @@ export class Movers {
     const P = v.pts, a = P[v.k], b = P[Math.min(P.length - 1, v.k + 1)], p = P[Math.max(0, v.k - 1)];
     const ox = Math.sign(b[0] - a[0]), oy = Math.sign(b[1] - a[1]);
     const ix = v.k > 0 ? Math.sign(a[0] - p[0]) : ox, iy = v.k > 0 ? Math.sign(a[1] - p[1]) : oy;
-    const [dx, dy] = v.t < 0.5 ? [ix, iy] : [ox, oy];
-    v.dx = dx; v.dy = dy;
-    v.px = a[0] + 0.5 + dx * (v.t - 0.5) - dy * v.off;
-    v.py = a[1] + 0.5 + dy * (v.t - 0.5) + dx * v.off;
+    const L = tileLane(a[0] + 0.5, a[1] + 0.5, ix, iy, ox, oy, v.t, v.off, MLN);     // 0.9.14: a curve through the corner (lane.js)
+    v.dx = L.dx; v.dy = L.dy; v.px = L.x; v.py = L.y; v.ang = L.ang;
     const last = v.pts.length - 1;                                   // fade in or out over the tile beyond the map edge
     v.alpha = v.out ? (v.k === last - 1 && v.t > 0.5 ? Math.max(0, 1 - (v.t - 0.5) * 2) : 1) : (v.k === 0 ? Math.min(1, v.t * 2) : 1);
   }

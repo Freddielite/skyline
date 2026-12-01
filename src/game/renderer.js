@@ -3,6 +3,7 @@ import { rhythm } from './rhythm.js';
 import { LINE_COLS, WALK_R } from './metro.js';
 import { N, T, TERRAIN } from './world.js';
 import { useSeason } from './sprites.js';
+import { makePerson, makeCar, modelOf, PEOPLE } from './figures.js';
 import { TileFx, SFX, tileSeason, seasonIdx, catOf } from './tilefx.js';
 import { SVC_FLAGS, getSeason, spriteBudget, buildingSprite, parkSprite, zoneSprite, terrainSprite, treeSprite, roadSprite, serviceSprite, mip, bridgeUnder, bridgeTop, tilePack, tileAverage } from './sprites.js';
 import { tint } from './util.js';
@@ -148,7 +149,7 @@ export class Renderer {
     const busy = this.fx.busy();                    // fading, bulldozing or a change of season under way: no still view
     if (this.fxWasBusy && !busy) this.layerKey = null; this.fxWasBusy = busy;
     if (ctx.begin) ctx.begin();
-    if (ctx.setTint) ctx.setTint(mode);                // 0.9.8: daytime pictures standing in for this light are tinted on the GPU
+    this.pk = 0; if (ctx.setTint) ctx.setTint(mode);                // 0.9.8: daytime pictures standing in for this light are tinted on the GPU
     // new pictures: a little per frame while the map moves, more when it is still (see spriteBudget in sprites.js)
     const camKey = `${g.cam.x | 0},${g.cam.y | 0},${g.cam.zoom}`;
     if (camKey !== this.camKey) { this.camKey = camKey; this.stillF = 0; } else this.stillF = (this.stillF || 0) + 1;
@@ -169,7 +170,7 @@ export class Renderer {
     { // wet roads after rain (dry slowly), and windows that light up one by one after dark and go out late at night
       const now = performance.now(), dt = Math.min(0.2, ((now - (this.wetT || now)) / 1000)); this.wetT = now;
       this.bladePh = ((this.bladePh || 0) + dt * 1.8 * (0.2 + (g.sim.windK ?? 0.6) * 1.2)) % 6283;   // turbines turn with the wind (0.9.0)
-      const rain = g.ambient.weather.k, want = rain > 0.15 ? Math.min(0.75, rain) : 0;
+      const rain = g.ambient.weather.k, want = rain > 0.15 ? Math.min(0.75, rain) : 0; this.rainK = rain;
       this.wet = (this.wet || 0) + (want - (this.wet || 0)) * Math.min(1, dt * (want > (this.wet || 0) ? 0.5 : 0.025));
       const ph = (g.clock / 180) % 1;
       this.litFrac = g.timeSetting !== 'auto' ? 1 : ph < 0.62 || ph > 0.9 ? 1 : ph < 0.67 ? 0.2 + (ph - 0.62) / 0.05 * 0.8 : ph > 0.84 ? 1 - (ph - 0.84) / 0.06 * 0.5 : 1;
@@ -359,7 +360,9 @@ export class Renderer {
     if (farOk) this.farLive(g, w, ctx, z, cx, cy, t, mode, lvl, badges, cars, bh, bn, shipB, top);
     else if (layer) {
       if (rebuild && ctx.layerBegin()) {
-        groundPass(); objectPass(); ctx.layerEnd();
+        try { groundPass(); objectPass(); }
+        catch (e) { this.layerKey = null; this.layerFails = (this.layerFails || 0) + 1; if (this.layerFails > 3) this.noLayer = true; this.softErr('layer', e); }      // 0.9.16: a half-built layer is never kept, and the screen is never left drawing into it
+        finally { ctx.layerEnd(); }
         this.layerLists = { badges: badges.slice(), smoke: smokeList.slice(), neon: neon.slice() };
       } else if (rebuild) { this.layerKey = null; }
       ctx.drawLayer();
@@ -376,6 +379,10 @@ export class Renderer {
     if (g.overlay) this.overlay(ctx, g, z, cx, cy);
     for (const b of badges) this.badge(ctx, b[0], b[1] - Math.sin(t * 3 + b[0]) * 1.5 * z, z, b[2]);
     if (g.sel) this.selection(ctx, g.sel, z, cx, cy, t);
+    if (g.person && g.person.a.px !== undefined) {                      // 0.9.11: a ring under the tapped citizen
+      const a = g.person.a, X = (a.px - a.py) * 32 * z + cx, Y = (a.px + a.py) * 16 * z + cy, r = (8 + Math.sin(t * 5) * 1.2) * Math.max(z, 0.7);
+      ctx.strokeStyle = 'rgba(242,184,75,.95)'; ctx.lineWidth = 2 * Math.max(z, 0.7); ctx.beginPath(); ctx.ellipse(X, Y, r * 1.5, r * 0.75, 0, 0, 6.3); ctx.stroke();
+    }
     // preview
     if (g.preview) {
       for (const p of g.preview.tiles) {
@@ -830,7 +837,8 @@ export class Renderer {
       }
     }
   }
-  bus(ctx, c, z, cx, cy, mode) {
+  bus(ctx, c, z, cx, cy, mode) { try { return this.bus0(ctx, c, z, cx, cy, mode); } catch (e) { this.softErr('bus', e); } }
+  bus0(ctx, c, z, cx, cy, mode) {
     const P = (x, y, h = 0) => [(x - y) * 32 * z + cx, (x + y) * 16 * z + cy - h * z], d = mode === 2 ? 0.45 : mode === 1 ? 0.85 : 1;
     const sh = (hex, f) => { const h = parseInt(hex.slice(1), 16); return `rgb(${Math.min(255, ((h >> 16) & 255) * f * d) | 0},${Math.min(255, ((h >> 8) & 255) * f * d) | 0},${Math.min(255, (h & 255) * f * d) | 0})`; };
     const poly = (a, f) => { ctx.beginPath(); ctx.moveTo(a[0][0], a[0][1]); for (let i = 1; i < a.length; i++) ctx.lineTo(a[i][0], a[i][1]); ctx.closePath(); ctx.fillStyle = f; ctx.fill(); };
@@ -1000,7 +1008,8 @@ export class Renderer {
   }
   // Street life on a road tile: trees along the pavement in front of homes, cars parked at the kerb by shops and offices,
   // benches and bins by parks. Placed by a hash of the tile, so they stay put.
-  street(ctx, w, x, y, X, Y, z, mode, lvl) {
+  street(ctx, w, x, y, X, Y, z, mode, lvl) { try { return this.street0(ctx, w, x, y, X, Y, z, mode, lvl); } catch (e) { this.softErr('street', e); } }
+  street0(ctx, w, x, y, X, Y, z, mode, lvl) {
     if (w.wear) { const i0 = y * N + x, wr = w.wear[i0]; if (wr >= 60 && !w.fix[i0]) ctx.drawImage(this.crackSprite(wr >= 85 ? 1 : 0, (x * 7 + y * 3) & 3, mode), X - 32 * z, Y, 64 * z, 32 * z); if (w.fix[i0]) this.roadWork(ctx, w, x, y, X, Y, z, mode, w.fix[i0]); }
     if (w.tun && w.tun[y * N + x] && hash(x, y, 77) < 0.45) {   // a metro tunnel below: a ventilation grate in the road (0.8.12)
       const u = 0.18 + hash(x, y, 78) * 0.3, v = 0.5 + (hash(x, y, 79) - 0.5) * 0.3, GX = X + (u - v) * 32 * z, GY = Y + (u + v) * 16 * z;
@@ -1020,10 +1029,22 @@ export class Renderer {
         if (sp) { const sc = 0.62, TX = cxT + (dx - dy) * 0.43 * 32 * z + ((dy ? side : 0) - (dx ? side : 0)) * 32 * z, TY = cyT + (dx + dy) * 0.43 * 16 * z + ((dy ? side : 0) + (dx ? side : 0)) * 16 * z;
           ctx.drawImage(sp.c, TX - sp.ox * z * sc, TY - (sp.oy + 16) * z * sc, (sp.c.width / sp.S) * z * sc, (sp.c.height / sp.S) * z * sc); }
       } else if ((nk === T.COM || nk === T.IND || nk === T.RES) && this.parkedHere(nk, w.level[q], r, hash(x * 4 + s, y, 63))) {
-        const pc = this.parkedSprite(Math.floor(r * 50) % 6, dx !== 0 ? 1 : 0, mode); const qx = dx * 0.34 + (dy ? side : 0), qy = dy * 0.34 + (dx ? side : 0);
-        ctx.drawImage(pc, cxT + (qx - qy) * 32 * z - 9 * z, cyT + (qx + qy) * 16 * z - 9 * z, 18 * z, 13 * z);
+        // 0.9.15: cars park only along a plain straight street: not on an avenue (its lanes and median were where they stood), and
+        // not at a junction or a bend. They use the same car pictures as the moving cars.
+        const rm = w.roadMask(x, y); if ((rm !== 5 && rm !== 10) || w.level[y * N + x] === 1) continue;
+        const qx = dx * 0.34 + (dy ? side : 0), qy = dy * 0.34 + (dx ? side : 0), pcol = Math.floor(r * 50) % 8, flip = hash(x, y, 64) < 0.5 ? 1 : 0;
+        const np = this.carPic(0, modelOf(pcol, x, y) === 4 ? 0 : modelOf(pcol, x, y), pcol, (dx !== 0 ? 4 : 0) + flip * 8, mode, true);
+        if (np) { const ms = mip(np, z * this.dpr <= 1 ? 2 : z * this.dpr <= 2 ? 1 : 0); ctx.drawImage(ms.c, cxT + (qx - qy) * 32 * z - ms.ox * z, cyT + (qx + qy) * 16 * z - ms.oy * z, (ms.c.width / ms.S) * z, (ms.c.height / ms.S) * z); }
+        else { const pc = this.parkedSprite(pcol % 6, dx !== 0 ? 1 : 0, mode); ctx.drawImage(pc, cxT + (qx - qy) * 32 * z - 9 * z, cyT + (qx + qy) * 16 * z - 9 * z, 18 * z, 13 * z); }
       } else if (nk === T.PARK && r < 0.4) ctx.drawImage(this.benchSprite(mode), PX - 7 * z, PY - 7 * z, 14 * z, 10 * z);
     }
+  }
+  // 0.9.15: a cached car picture (the same set the moving cars use); null while the budget for new pictures is used up
+  carPic(kind, mdl, col, dir, mode, parked) {
+    const key = ((((kind * 5 + mdl) * 8 + col) * 16 + dir) * 3 + mode), cc = this.carC2 || (this.carC2 = new Map());
+    let np = cc.get(key);
+    if (!np && spriteBudget.left > 0 && !(parked && (this.pk = (this.pk || 0) + 1) > 2)) { const t0 = performance.now(); np = makeCar(mdl, col, dir, mode, kind === 2 ? 'police' : kind === 1 ? 'van' : 'car'); cc.set(key, np); spriteBudget.left -= performance.now() - t0; spriteBudget.made++; }
+    return np || null;
   }
   // A car parked at the kerb in front of this lot right now? Shops and offices fill up in the day and empty at night,
   // homes the other way round (0.8.11). Before, the cars by shops and offices stood there day and night. `r` picks the
@@ -1374,7 +1395,8 @@ export class Renderer {
     if (links & 1) link(1, 1); if (links & 2) link(-1, 1);
     return (C[key] = { c, ox, oy, S });
   }
-  truck(ctx, c, z, cx, cy, mode, now) {
+  truck(ctx, c, z, cx, cy, mode, now) { try { return this.truck0(ctx, c, z, cx, cy, mode, now); } catch (e) { this.softErr('truck', e); } }
+  truck0(ctx, c, z, cx, cy, mode, now) {
     const P = (x, y, h = 0) => [(x - y) * 32 * z + cx, (x + y) * 16 * z + cy - h * z];
     const d = mode === 2 ? 0.45 : mode === 1 ? 0.85 : 1;
     const sh = (hex, f) => { const h = parseInt(hex.slice(1), 16); return `rgb(${Math.min(255, ((h >> 16) & 255) * f * d) | 0},${Math.min(255, ((h >> 8) & 255) * f * d) | 0},${Math.min(255, (h & 255) * f * d) | 0})`; };
@@ -1389,6 +1411,7 @@ export class Renderer {
     const parts = [[c.px - c.dx * 0.07, c.py - c.dy * 0.07, 0.3, 0.17, 1, 8, c.body || (c.fire ? '#cf3a2e' : '#3f8f5a')], [c.px + c.dx * 0.18, c.py + c.dy * 0.18, 0.14, 0.17, 1, 6, c.cab || '#f1f1ee']];
     const band = c.amb ? [c.px - c.dx * 0.07, c.py - c.dy * 0.07, 0.305, 0.175, 3.6, 5, '#d9312a'] : null;   // the ambulance's red band
     for (const q of (fx > 0 ? parts : parts.slice().reverse())) { boxAt(...q.slice(0, 4), q[4], q[5], q[6]); if (band && q === parts[0]) boxAt(...band.slice(0, 4), band[4], band[5], band[6], true); }
+    if (c.crash) { const p = P(c.px, c.py, 6); if (Math.floor(now * 2.4) % 2) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; const g2 = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], 8 * z); g2.addColorStop(0, 'rgba(255,170,40,.95)'); g2.addColorStop(1, 'rgba(255,170,40,0)'); ctx.fillStyle = g2; ctx.beginPath(); ctx.arc(p[0], p[1], 8 * z, 0, 6.3); ctx.fill(); ctx.restore(); } }   // 0.9.11: hazard lights
     if ((c.fire && !c.quiet) || c.siren) { const p = P(c.px + c.dx * 0.16, c.py + c.dy * 0.16, 8); this.beacon(ctx, p[0], p[1], z, now); }
     if (mode === 2 || (mode === 1 && ctx.gpu)) this.headlights(ctx, c, z, cx, cy, mode, 0.32);
   }
@@ -1850,7 +1873,8 @@ export class Renderer {
     ctx.drawImage(img, 0, 0);
     ctx.restore();
   }
-  person(ctx, c, z, cx, cy, mode, t) {
+  person(ctx, c, z, cx, cy, mode, t) { try { return this.person0(ctx, c, z, cx, cy, mode, t); } catch (e) { this.softErr('person', e); } }
+  person0(ctx, c, z, cx, cy, mode, t) {
     const X = (c.px - c.py) * 32 * z + cx, Y = (c.px + c.py) * 16 * z + cy;
     if (c.kid) z *= 0.72;                                                // children on the school run
     if (c.skin === undefined) c.skin = Math.floor(hash(c.col * 31 + ((c.tx * 7 + c.ty * 13) | 0), c.ty | 0, 91) * SKIN.length);
@@ -1860,6 +1884,20 @@ export class Renderer {
       ctx.strokeStyle = 'rgba(255,255,255,.55)'; ctx.lineWidth = 0.6 * z; ctx.beginPath(); ctx.ellipse(X, Y, r * z, r * 0.45 * z, 0, 0, 6.3); ctx.stroke();
       ctx.fillStyle = skinRGB(c.skin, d); ctx.beginPath(); ctx.arc(X, Y - 1.2 * z, 1.4 * z, 0, 6.3); ctx.fill();
       if (fade) ctx.globalAlpha = 1; return;
+    }
+    {                                                                    // 0.9.12: a little picture per person, facing the way they walk, four steps, dressed for the weather
+      if (c.arch === undefined) c.arch = Math.floor(hash(c.col * 17 + ((c.tx * 7 + c.ty * 13) | 0), (c.ty | 0) + c.col, 93) * PEOPLE);
+      if (c.dx || c.dy) { const sx = (c.dx || 0) - (c.dy || 0), sy = (c.dx || 0) + (c.dy || 0); c.fd = (sy < 0 ? 2 : 0) + (sx >= 0 ? 0 : 1); } else if (c.fd === undefined) c.fd = 1;
+      const step = c.idle || c.still ? 0 : (Math.floor(t * 8 + c.col * 3) & 3), se = getSeason(); if ((this.rainK || 0) > 0.35) this.umb = 1; else if ((this.rainK || 0) < 0.2) this.umb = 0; const rn = this.umb | 0;
+      const key = ((((c.arch * 4 + c.fd) * 4 + step) * 4 + se) * 2 + rn) * 3 + mode, cache = this.pplC || (this.pplC = new Map());
+      const pst = se * 6 + rn * 3 + mode; if (this.pplSt !== pst) { this.pplSt = pst; cache.clear(); }       // a new season, weather or light: start the set afresh
+      let sp = cache.get(key);
+      if (!sp && spriteBudget.left > 0) { const t0 = performance.now(); sp = makePerson(c.arch, c.fd, step, se, rn === 1, mode); cache.set(key, sp); spriteBudget.left -= performance.now() - t0; spriteBudget.made++; if (cache.size > 3200) cache.clear(); }
+      if (sp) {
+        const m = mip(sp, z * this.dpr <= 1 ? 2 : z * this.dpr <= 2 ? 1 : 0), zs = z * 0.6;      // 0.9.13: about 6 px tall at zoom 1, i.e. a bit over half a building floor (a floor is ~9 px), so people match the buildings
+        ctx.drawImage(m.c, X - m.ox * zs, Y - m.oy * zs, (m.c.width / m.S) * zs, (m.c.height / m.S) * zs);
+        if (fade) ctx.globalAlpha = 1; return;
+      }
     }
     const d = mode === 2 ? 0.5 : mode === 1 ? 0.85 : 1, bob = c.idle || c.still ? 0 : Math.abs(Math.sin(t * 7 + c.col * 3)) * 0.8 * z;
     const cols = ['#e0483f', '#3a7bd5', '#f4c542', '#8e44ad', '#27ae60', '#e67e22', '#34495e', '#e86f9b'];
@@ -1911,12 +1949,28 @@ export class Renderer {
     return (cache[key] = { c, ox, oy, S });
   }
   // 0.9.8: a car on its way out that stays in view for a long time fades away instead of being deleted (cars.js)
+  // 0.9.16: errors while drawing are kept (once per kind) where the game can show them, instead of cutting the frame short
+  softErr(tag, e) {
+    const key = tag + ':' + (e && e.message); const E = (globalThis.__skylineErrors = globalThis.__skylineErrors || {});
+    if (!E[key]) { E[key] = { n: 0, stack: String(e && e.stack).split('\n').slice(0, 4).join(' | ') }; try { console.error('[skyline] ' + key, e); } catch (x) { /* no console */ } }
+    E[key].n++;
+  }
   carF(ctx, c, z, cx, cy, mode) {
     if (c.fade !== undefined && c.fade < 1) { const a = ctx.globalAlpha; ctx.globalAlpha = a * Math.max(0, c.fade); this.car(ctx, c, z, cx, cy, mode); ctx.globalAlpha = a; }
     else this.car(ctx, c, z, cx, cy, mode);
   }
-  car(ctx, c, z, cx, cy, mode) {
-    const zd = z * this.dpr, sp = mip(this.carSprite(c.col % CAR_COLS.length, c.dx !== 0, mode, !!c.van, !!c.police), zd <= 1 ? 2 : zd <= 2 ? 1 : 0);
+  car(ctx, c, z, cx, cy, mode) { try { return this.car0(ctx, c, z, cx, cy, mode); } catch (e) { this.softErr('car', e); } }
+  car0(ctx, c, z, cx, cy, mode) {
+    const zd = z * this.dpr;
+    // 0.9.12: four directions and several shapes, with wheels, windows and lights; the old box is the stand-in while one is being made
+    // c.ang is the heading (lane.js), so a car turns through a corner in 16 steps; without one, the nearest tile direction
+    const ang = c.ang !== undefined ? c.ang : Math.atan2(c.dy || 0, c.dx || 1), dir = ((Math.round(ang / (Math.PI / 8)) % 16) + 16) % 16, kind = c.police ? 2 : c.van ? 1 : 0;
+    if (kind === 0 && c.model === undefined) c.model = modelOf(c.col, c.tx | 0, c.ty | 0);
+    const mdl = kind === 0 ? c.model : 0, ckey = ((((kind * 5 + mdl) * 8 + (c.col % 8)) * 16 + dir) * 3 + mode), cc = this.carC2 || (this.carC2 = new Map());
+    if (this.carSt !== mode || cc.size > 900) { this.carSt = mode; cc.clear(); }
+    let np = cc.get(ckey);
+    if (!np && spriteBudget.left > 0) { const t0 = performance.now(); np = makeCar(mdl, c.col % 8, dir, mode, kind === 2 ? 'police' : kind === 1 ? 'van' : 'car'); cc.set(ckey, np); spriteBudget.left -= performance.now() - t0; spriteBudget.made++; }
+    const sp = mip(np || this.carSprite(c.col % CAR_COLS.length, c.dx !== 0, mode, !!c.van, !!c.police), zd <= 1 ? 2 : zd <= 2 ? 1 : 0);
     const X = (c.px - c.py) * 32 * z + cx, Y = (c.px + c.py) * 16 * z + cy;
     const fade = c.alpha !== undefined && c.alpha < 1; if (fade) ctx.globalAlpha = Math.max(0, c.alpha);   // vans fade at the map edge
     ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);

@@ -92,6 +92,33 @@ export class Services extends Mover {
     const home = this.near(this.pl.homes, e.x + e.w / 2, e.y + e.d / 2, e.r + 4); if (home < 0) return;
     this.put(this.path(this.beside(e.x, e.y, e.w, e.d), this.besideTile(home)), { kind: 'amb', truck: true, amb: true, body: '#f4f4f2', cab: '#f4f4f2', siren: true, speed: 1.35, waitAt: 5 });
   }
+  // 0.9.11: a crash. Two cars bump on a street near where you are looking, hazard lights on; the nearest police station and
+  // hospital send a car and an ambulance, which stay a while. The cars are towed away afterwards. Busy cities see more of them.
+  crash() {
+    const g = this.g, w = this.w, pl = this.pl; if (!pl.police.length && !pl.health.length) return;
+    const r = g.renderer, c = r && r.W ? g.toTile(r.W / 2, r.H / 2) : { x: N / 2, y: N / 2 }, R = r && r.W ? 11 : N;
+    const road = (x, y) => w.isRoad(x, y) && !w.hw[y * N + x];
+    for (let t = 0; t < 30; t++) {
+      const x = Math.round(c.x + (this.rnd() * 2 - 1) * R), y = Math.round(c.y + (this.rnd() * 2 - 1) * R);
+      for (const [dx, dy] of [[1, 0], [0, 1]]) {
+        const bx = x - dx, by = y - dy, ex = x + dx, ey = y + dy, px = dy, py = dx;           // the three tiles in a row, and the sideways direction
+        if (!road(bx, by) || !road(x, y) || !road(ex, ey) || !w.inb(x + 2 * dx, y + 2 * dy) || !road(x + 2 * dx, y + 2 * dy)) continue;
+        let side = false; for (const [qx, qy] of [[bx, by], [x, y], [ex, ey]]) if (w.isRoad(qx + px, qy + py) || w.isRoad(qx - px, qy - py)) side = true;
+        if (side) continue;                                                                     // not at a junction
+        const I = (a, b) => b * N + a, mid = I(x, y), col = Math.floor(this.rnd() * 8);
+        const front = this.put([mid, I(ex, ey), I(x + 2 * dx, y + 2 * dy)], { kind: 'crash', crash: true, park: 70, speed: 0.8, col });
+        const back = this.put([I(bx, by), mid, I(ex, ey)], { kind: 'crash', crash: true, park: 70, speed: 0.8, col: (col + 3) % 8 });
+        if (!front || !back) { if (front) this.list.splice(this.list.indexOf(front), 1); if (back) this.list.splice(this.list.indexOf(back), 1); continue; }
+        front.t = 0.4; back.t = 0.85;                                                           // the second car has run into the first
+        const near = (lst) => lst.reduce((b, e) => (!b || Math.hypot(e.x - x, e.y - y) < Math.hypot(b.x - x, b.y - y) ? e : b), null);
+        const stop = I(x + 2 * dx, y + 2 * dy);
+        if (pl.police.length) { const e = near(pl.police); this.put(this.path(this.beside(e.x, e.y, e.w, e.d), [stop]), { kind: 'police', police: true, siren: true, speed: 1.6, waitAt: 50 }); }
+        if (pl.health.length) { const e = near(pl.health); this.put(this.path(this.beside(e.x, e.y, e.w, e.d), [stop]), { kind: 'amb', truck: true, amb: true, body: '#f4f4f2', cab: '#f4f4f2', siren: true, speed: 1.5, waitAt: 45 }); }
+        if (g.sim && g.sim.pushNews) g.sim.pushNews('Two cars collided on a street' + (pl.police.length || pl.health.length ? ': police and an ambulance are on the scene' : ''));
+        return;
+      }
+    }
+  }
   inspection(e) {
     const to = this.near(this.pl.shops.length && this.rnd() < 0.6 ? this.pl.shops : this.pl.works, e.x + e.w / 2, e.y + e.d / 2, e.r); if (to < 0) return;
     this.put(this.path(this.beside(e.x, e.y, e.w, e.d), this.besideTile(to)), { kind: 'fire', truck: true, fire: true, quiet: true, speed: 0.75, waitAt: 6 });
@@ -135,6 +162,7 @@ export class Services extends Mover {
       const want = [
         ['police', Math.min(6, pl.police.reduce((a, e) => a + (e.hq ? 2 : 1), 0)), 1.5, () => this.police(pick(pl.police))],
         ['amb', pl.health.length && pl.homes.length ? Math.min(3, 1 + Math.floor(s.pop / 2500)) : 0, 9, () => this.ambulance(pick(pl.health))],
+        ['crash', s.pop > 600 && !g.fast && (pl.police.length || pl.health.length) ? 1 : 0, 150 - Math.min(80, s.pop / 120), () => this.crash()],
         ['fire', pl.fire.length && rhy.hour > 8 && rhy.hour < 18 && !rhy.weekend ? Math.min(2, Math.ceil(pl.fire.length / 2)) : 0, 20, () => this.inspection(pick(pl.fire))],
         ['sbus', rhy.school && !holidays ? Math.min(4, pl.school.length) : 0, 2.5, () => this.schoolBus(pick(pl.school))],
         ['kid', rhy.school && !holidays && !g.fast ? Math.min(24, pl.school.length * 8, Math.floor(pl.homes.length / 2)) : 0, 0.35, () => this.child(pick(pl.school), rhy.school === 1)],

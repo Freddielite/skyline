@@ -2,6 +2,8 @@
 import { N, T } from './world.js';
 import { BT } from './buildings.js';
 import { mustStop } from './traffic.js';
+import { polyLane } from './lane.js';
+const BUSPTS = [null, null, null, null], BUSLN = {};
 
 const LINES = ['#e8a521', '#3a9d6e', '#2e86c1', '#c0392b', '#8e44ad'];
 const WALK = 0.55;
@@ -108,8 +110,10 @@ export class Transit {
     }
   }
   place(b) {
-    const n = b.verts.length, A = vp(b.verts[b.seg]), B = vp(b.verts[(b.seg + 1) % n]), ax = B[0] - A[0], ay = B[1] - A[1];
-    if (Math.abs(ax) >= Math.abs(ay)) { b.dx = Math.sign(ax) || 1; b.dy = 0; } else { b.dx = 0; b.dy = Math.sign(ay) || 1; }
-    b.px = A[0] + ax * b.t - b.dy * 0.13; b.py = A[1] + ay * b.t + b.dx * 0.13;
+    // 0.9.14: rounded corners (lane.js): the stretch before, this one and the next
+    const n = b.verts.length, P = BUSPTS;
+    P[0] = vp(b.verts[(b.seg + n - 1) % n]); P[1] = vp(b.verts[b.seg]); P[2] = vp(b.verts[(b.seg + 1) % n]); P[3] = vp(b.verts[(b.seg + 2) % n]);
+    const L = polyLane(P, 1, b.t, 0.13, BUSLN);
+    b.px = L.x; b.py = L.y; b.dx = L.dx; b.dy = L.dy; b.ang = L.ang;
   }
 }

@@ -1,6 +1,8 @@
 import { N } from './world.js';
 import { mustStop } from './traffic.js';
+import { tileLane } from './lane.js';
 const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const LANE = {};                                    // scratch for lane.js
 
 export class Mover {
   constructor(world, rnd) { this.w = world; this.rnd = rnd; this.list = []; this.timer = 0; }
@@ -71,12 +73,20 @@ export class Mover {
         if (!this.canSee || !this.canSee(c)) { this.list.splice(i, 1); continue; }
         if (c.retire > 30) { c.fade = (c.fade === undefined ? 1 : c.fade) - dt * 0.7; if (c.fade <= 0) { this.list.splice(i, 1); continue; } }
       }
-      let nt = c.t + (c.hold || c.park ? 0 : dt * c.speed);   // hold: queueing (followPass); park: stopped on a job (services.js)
       const nx = c.tx + DIRS[c.d][0], ny = c.ty + DIRS[c.d][1];
+      if (!c.ped) {                                           // 0.9.14: speed eases (it no longer jumps between full speed and a standstill)
+        const turning = c.pd !== undefined && c.pd !== c.d, uturn = turning && c.pd === (c.d + 2) % 4;
+        let want = c.hold || c.park ? 0 : 1;                  // hold: queueing (followPass); park: stopped on a job (services.js)
+        if (turning) want = Math.min(want, c.siren ? 0.8 : uturn ? 0.4 : 0.6);               // slow for a corner
+        else if (c.t > 0.3 && c.t < 0.8 && !c.siren && !c.hold && mustStop(this.w, nx, ny, DIRS[c.d][0], DIRS[c.d][1], this.sigT || 0, c)) want = Math.min(want, Math.max(0.1, (0.8 - c.t) / 0.4));   // roll up to a red light
+        c.v = c.v === undefined ? want : c.v + Math.max(-6 * dt, Math.min(1.6 * dt, want - c.v));
+      }
+      let nt = c.t + (c.park ? 0 : dt * c.speed * (c.ped ? (c.hold ? 0 : 1) : c.v));
+
       if (nt > 0.8 && c.t <= 0.8 && !c.siren && mustStop(this.w, nx, ny, DIRS[c.d][0], DIRS[c.d][1], this.sigT || 0, c)) nt = 0.8;   // wait at the stop line
       c.t = nt;
       while (c.t >= 1) {
-        c.t -= 1;
+        c.t -= 1; c.pd = c.d;                                  // pd: the way it came into the next tile (the corner is drawn from pd to the new d)
         c.tx += DIRS[c.d][0]; c.ty += DIRS[c.d][1];
         if (!this.w.isRoad(c.tx, c.ty)) { c.dead = true; break; }
         if (c.path) { if (!this.follow(c)) { c.dead = true; break; } continue; }   // a lorry on its route (transfer stations, 0.8.10)
@@ -95,10 +105,8 @@ export class Mover {
         if (c.life !== undefined && --c.life <= 0) { if (this.canSee && this.canSee(c)) c.life = 8; else c.dead = true; }      // after a while a car leaves, and a new one appears where trips are; 0.9.8: not in front of you
       }
       if (c.dead) { this.list.splice(i, 1); continue; }
-      c.dx = DIRS[c.d][0]; c.dy = DIRS[c.d][1];
-      const off = c.off;
-      c.px = c.tx + 0.5 + c.dx * (c.t - 0.5) + -c.dy * off;
-      c.py = c.ty + 0.5 + c.dy * (c.t - 0.5) + c.dx * off;
+      const pd = c.pd === undefined ? c.d : c.pd, L = tileLane(c.tx + 0.5, c.ty + 0.5, DIRS[pd][0], DIRS[pd][1], DIRS[c.d][0], DIRS[c.d][1], c.t, c.off, LANE);
+      c.px = L.x; c.py = L.y; c.ang = L.ang; c.dx = L.dx; c.dy = L.dy;     // dx, dy: the nearest tile direction of the heading (it turns over halfway round a corner)
     }
   }
 }

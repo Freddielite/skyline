@@ -411,6 +411,30 @@ Graphics and sound
 
 - **0.7.2:** no shadows anywhere; smarter junctions (lights only where busy roads meet, give-way lines elsewhere, longer green for the busier road); tap a road to see where its trips come from and go to, with a map view; advisors name the worst bottlenecks with Show on map; cars and buses really wait at red lights; jams no longer flicker on and off. Fixed buildings going without power, water or garbage collection while the city had plenty: they now use the best line, pipe or landfill in reach, and the advisors and top chip say why when supply still doesn't reach them.
 
+## 0.9.16: no more half-drawn frames, and the right clothes for the season
+
+A drawing error can no longer cut a frame in half or leave a half-built picture on screen, and errors are recorded so they can be read with adb. People now dress for the season correctly (coats in winter, shorts in summer).
+
+## 0.9.15: no more cars parked in the traffic lanes
+
+Cars now park only along plain straight streets, never on avenues, at junctions or in bends, and they look like the moving cars.
+
+## 0.9.14: cars that drive like cars
+
+Cars no longer teleport at turns: they swing through corners on a curve and the car itself turns (it can face 16 directions). They slow down for corners, brake smoothly for red lights and queues, and pull away gently. Commuters, buses, ambulances and fire engines use the same smooth corners, and people leaving a building no longer jump sideways onto the pavement.
+
+## 0.9.13: people and cars in proportion
+
+People are about a third smaller and cars a little lower, so they sit right next to the buildings: a person is now a bit over half the height of one floor and shorter than a door.
+
+## 0.9.12: people and cars that look real
+
+People now turn to face the way they walk, swing their arms and legs, and dress for the season: shorts in summer, coats, scarves and hats in winter, umbrellas in the rain. There are 40 different looks with hair, bags and backpacks. Cars have wheels, windows and lights (white at the front, red at the back), come as saloons, hatchbacks, SUVs, pickups and taxis, and face four ways. They are drawn once and reused, so the game runs no slower.
+
+## 0.9.11: a city with stories
+
+Tap a person on the street to meet them: name, job, what they are doing, how they get around, and what is really bothering them (or pleasing them) where they live. Now and then a citizen's words appear in the news. Cars can crash on a street near where you are looking: hazard lights, then police and an ambulance arrive and the cars are towed away.
+
 ## 0.9.10: see the roads while you build them
 
 Picking the Road or Avenue tool now shows every road on top of the buildings: white streets, gold avenues and the blue highway, so you can aim at roads hidden behind tall buildings. It works like the pipe and cable views and is also in Views as Roads.
