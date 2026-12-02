@@ -177,7 +177,7 @@ export class GLContext2D {
     if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
     gl.useProgram(pr);
     this.uRes = gl.getUniformLocation(pr, 'u_res'); this.uTime = gl.getUniformLocation(pr, 'u_time'); this.uSun = gl.getUniformLocation(pr, 'u_sun'); this.uTiles = gl.getUniformLocation(pr, 'u_tiles'); this.uSky = gl.getUniformLocation(pr, 'u_sky');
-    this.uTa = gl.getUniformLocation(pr, 'u_ta'); this.uTb = gl.getUniformLocation(pr, 'u_tb'); gl.uniform3f(this.uTa, 1, 1, 1); gl.uniform3f(this.uTb, 0, 0, 0); this.tintOn = false;
+    this.uTa = gl.getUniformLocation(pr, 'u_ta'); this.uTb = gl.getUniformLocation(pr, 'u_tb'); gl.uniform3f(this.uTa, 1, 1, 1); gl.uniform3f(this.uTb, 0, 0, 0); this.tintOn = false; this.tintAll = false; this.glowK = 1;
     gl.uniform1f(this.uTime, 0); gl.uniform4f(this.uSun, 0, 0, 0, 0); gl.uniform1f(this.uTiles, 96); gl.uniform4f(this.uSky, 0, 0, 0, 0);
     for (let i = 0; i <= 6; i++) gl.uniform1i(gl.getUniformLocation(pr, 'u_t' + i), i);
     this.vbo = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
@@ -297,6 +297,16 @@ export class GLContext2D {
   // tagged with the light they were made for (canvas._light); a daytime one drawn in dusk or night is tinted here, on the
   // graphics chip, the way tint() in util.js colours a drawn picture (dusk: x * 0.64 + warm; night: x * 0.34 + navy), so
   // nothing shows up pale for a moment. mode: 0 day (no tint), 1 dusk, 2 night.
+  // 0.9.18: one continuous light. The picture is drawn in one look and, while the light changes, every world draw is transformed
+  // colour * a + b (a, b: three numbers each) by the shader, so day turns to dusk and night smoothly with nothing to swap. tintAll
+  // marks the draws that go through it (the world, not the interface, weather or glows); worldTint switches that on and off.
+  setAffine(a, b) {
+    if (this.lost) return;
+    this.flush(); const gl = this.gl; this.tintOn = true; this.tintMode = -1; this.tintAll = true;
+    gl.uniform3f(this.uTa, a[0], a[1], a[2]); gl.uniform3f(this.uTb, b[0], b[1], b[2]);
+  }
+  worldTint(on) { this.tintAll = !!on && this.tintMode === -1; }
+  clearAffine() { this.tintAll = false; if (this.tintMode === -1) { this.tintMode = -2; this.tintOn = false; } }
   setTint(mode) {
     if (this.lost) return;
     const on = mode > 0; if (on === this.tintOn && this.tintMode === mode) return;
@@ -445,6 +455,8 @@ export class GLContext2D {
       if (b.length === 18) { this.cutTri(b); b.length = 0; }
       return;
     }
+    if (this.tintAll && slot < 64 && (slot & 8) === 0) slot += 64;                            // 0.9.18: the world is drawn through the light transform (setAffine)
+    else if (this.glowK < 1 && (slot & 8) !== 0 && slot < 64) { const k = this.glowK; col = (((col & 255) * k) | ((((col >>> 8) & 255) * k) << 8) | ((((col >>> 16) & 255) * k) << 16) | ((((col >>> 24) & 255) * k) << 24)) >>> 0; }   // glows fade in and out with the light
     if (this.n >= MAX_VERTS) this.flush();
     const o = this.n * STRIDE; this.f32[o] = x; this.f32[o + 1] = y; this.f32[o + 2] = u; this.f32[o + 3] = v; this.f32[o + 4] = slot; this.u32[o + 5] = col; this.n++;
   }

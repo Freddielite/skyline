@@ -27,18 +27,22 @@ const ease = (p) => (p <= 0 ? 0 : p >= 1 ? 1 : p * p * (3 - 2 * p));
 export const SFX = { from: 0, to: 0, p: 1, active: false, epoch: 0, dur: 20, thr: null, world: null };
 if (typeof window !== 'undefined') window.__sfx = SFX;          // for the browser console and tests
 
-// Patchy thresholds for each tile and kind (0 ground, 1 trees and parks, 2 buildings).
+// Thresholds for each tile and kind (0 ground, 1 trees and parks, 2 buildings). 0.9.19: a front sweeps across the map, from one
+// side to the other (the side changes with the seed), with large soft patches in it and hardly any per-tile chance. Before it was
+// mostly a per-tile random speckle, so a season arrived as popcorn; now it arrives as a visible wave.
 function thresholds(from, to, seed) {
-  const thr = SFX.thr || (SFX.thr = new Float32Array(NN * 3)), C = 7;
-  const nz = (x, y) => {                                   // smooth value noise, cells of 7 tiles
+  const thr = SFX.thr || (SFX.thr = new Float32Array(NN * 3)), C = 11;
+  const nz = (x, y) => {                                   // smooth value noise, cells of 11 tiles
     const gx = Math.floor(x / C), gy = Math.floor(y / C), fx = ease(x / C - gx), fy = ease(y / C - gy);
     const a = rnd(gx, gy, seed), b = rnd(gx + 1, gy, seed), c = rnd(gx, gy + 1, seed), d = rnd(gx + 1, gy + 1, seed);
     return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
   };
+  const ang = rnd(seed, 3, 5) * 6.2832, ux = Math.cos(ang), uy = Math.sin(ang), reach = N * 0.75;
   // snow: a little falling first, then ground, trees, roofs; thaw: roofs, trees, ground; others: all together
   const off = to === 2 ? [0.12, 0.2, 0.3] : from === 2 ? [0.3, 0.15, 0.04] : [0.04, 0.04, 0.04], span = to === 2 ? 0.55 : from === 2 ? 0.6 : 0.8;
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const h = Math.min(1, Math.max(0, 0.65 * nz(x, y) + 0.35 * rnd(x, y, seed + 9)));
+    const front = ((x - N / 2) * ux + (y - N / 2) * uy) / reach + 0.5;               // 0 at the near edge of the map, 1 at the far one
+    const h = Math.min(1, Math.max(0, 0.6 * front + 0.32 * nz(x, y) + 0.08 * rnd(x, y, seed + 9)));
     for (let k = 0; k < 3; k++) thr[k * NN + y * N + x] = off[k] + span * h;
   }
 }
@@ -103,7 +107,7 @@ export class TileFx {
     const u = this.user.get(i);
     if (u !== undefined && u < 0 && this.now + u < 2500) return 0;     // undo: straight back
     if (u !== undefined && u > 0 && this.now - u < 2500) return 350;
-    return SFX.active ? 1500 : 900;
+    return SFX.active ? 2400 : 900;                             // 0.9.19: seasons dissolve over 2.4 s
   }
   beginPass(mode, hi) { this.pass++; this.skip = mode !== this.pMode || hi !== this.pHi; this.pMode = mode; this.pHi = hi; }
   beginGround(mode) { this.gp++; this.gSkip = mode !== this.gMode; this.gMode = mode; }

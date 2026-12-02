@@ -41,6 +41,7 @@ export class Game {
     packHooks.loaded = (a) => { const r = this.renderer; r.layerKey = null; if (r.city) r.city.key = ''; if (a && a.tile) r.gMode = -1; };   // ground tiles arrived: redraw the zoomed-out ground too   // a pack's picture file arrived: redraw the still layers so the new looks show
     try { this.quality = localStorage.getItem('skyline.quality') || 'auto'; } catch (e) { this.quality = 'auto'; }
     try { this.seasons = localStorage.getItem('skyline.seasons') === 'off' ? 'off' : 'auto'; } catch (e) { this.seasons = 'auto'; }
+    try { this.smoothLight = localStorage.getItem('skyline.smoothlight') !== 'off'; } catch (e) { this.smoothLight = true; }      // 0.9.18: one continuous light (GPU only)
     try { const f = localStorage.getItem('skyline.fps'); this.fpsSetting = f === '30' ? 30 : f === '60' ? 60 : 'auto'; } catch (e) { this.fpsSetting = 'auto'; }
     this.fast = this.quality === 'fast'; this.frameAvg = 16; this.slowT = 0; this.runT = 0; this.perf = { n: 0, sum: 0, worst: 0, at: 0, avg: 0, fps: 0, max: 0 };
     this.renderer.resize();
@@ -262,7 +263,7 @@ export class Game {
   trigger(k) { this.disasters.trigger(k); }
   stats() {
     const s = this.sim;
-    return { seasonName: SEASON_NAME[s.SEASON_NOW], tourists: s.tourists, tourIncome: s.tourIncome, beds: s.beds, attraction: s.attraction, request: s.requestView(), seasons: this.seasons, season: getSeason(), fpsSetting: this.fpsSetting, fpsNow: this.fpsNow, engine: this.renderer.engine, hitches: this.hitchInfo(), pages: this.renderer.ctx.pages ? this.renderer.ctx.pages.length : 0, money: Math.floor(s.money), pop: s.pop, date: s.dateLabel(), rd: s.rd, cd: s.cd, id: s.id, happy: s.happiness, tax: { ...s.tax }, income: s.lastIncome, expense: s.lastExpense, bld: s.bld, roads: s.roads, parks: s.parks, jobs: s.cJobs + s.iJobs, speed: this.speed, mode: this.mode, day: clockOf(this).name, time: `${String(Math.floor(this.hour)).padStart(2, '0')}:${String(Math.floor((this.hour % 1) * 60)).padStart(2, '0')}`, citizens: this.agents.stats.total, employed: this.agents.stats.employed, tSup: s.net.tSup, tDem: s.net.tDem, wasteUn: s.net.wasteUn, pSup: s.net.pSup, uDiag: s.uDiag || null, modes: s.modes || null, sewage: s.sewage ? { total: s.sewage.total, treated: s.sewage.treated } : null, roads: s.roadStats ? { worn: s.roadStats.worn, n: s.roadStats.roads, crews: s.roadStats.crews, spend: s.lastRoadSpend || 0 } : null, modesPrev: s.modesPrev || null, pDem: s.net.pDem, wSup: s.net.wSup, wDem: s.net.wDem, upkeep: Math.round(s.net.upkeep), crime: Math.round(s.net.crimeAvg), poll: Math.round(s.net.pollAvg), cov: { police: s.net.police, fire: s.net.fire, health: s.net.health, edu: s.net.edu, fun: s.net.fun }, overlay: this.overlay,
+    return { seasonName: SEASON_NAME[s.SEASON_NOW], tourists: s.tourists, tourIncome: s.tourIncome, beds: s.beds, attraction: s.attraction, request: s.requestView(), seasons: this.seasons, smoothLight: this.smoothLight, season: getSeason(), fpsSetting: this.fpsSetting, fpsNow: this.fpsNow, engine: this.renderer.engine, hitches: this.hitchInfo(), pages: this.renderer.ctx.pages ? this.renderer.ctx.pages.length : 0, money: Math.floor(s.money), pop: s.pop, date: s.dateLabel(), rd: s.rd, cd: s.cd, id: s.id, happy: s.happiness, tax: { ...s.tax }, income: s.lastIncome, expense: s.lastExpense, bld: s.bld, roads: s.roads, parks: s.parks, jobs: s.cJobs + s.iJobs, speed: this.speed, mode: this.mode, day: clockOf(this).name, time: `${String(Math.floor(this.hour)).padStart(2, '0')}:${String(Math.floor((this.hour % 1) * 60)).padStart(2, '0')}`, citizens: this.agents.stats.total, employed: this.agents.stats.employed, tSup: s.net.tSup, tDem: s.net.tDem, wasteUn: s.net.wasteUn, pSup: s.net.pSup, uDiag: s.uDiag || null, modes: s.modes || null, sewage: s.sewage ? { total: s.sewage.total, treated: s.sewage.treated } : null, roads: s.roadStats ? { worn: s.roadStats.worn, n: s.roadStats.roads, crews: s.roadStats.crews, spend: s.lastRoadSpend || 0 } : null, modesPrev: s.modesPrev || null, pDem: s.net.pDem, wSup: s.net.wSup, wDem: s.net.wDem, upkeep: Math.round(s.net.upkeep), crime: Math.round(s.net.crimeAvg), poll: Math.round(s.net.pollAvg), cov: { police: s.net.police, fire: s.net.fire, health: s.net.health, edu: s.net.edu, fun: s.net.fun }, overlay: this.overlay,
       canUndo: this.history.length, undoLabel: this.history.length ? this.history[this.history.length - 1].label : '', undoLeft: this.history.length ? Math.max(1, Math.ceil((UNDO_MS - (performance.now() - this.history[this.history.length - 1].t)) / 1000)) : 0,
       weather: this.ambient.setting, rain: this.ambient.weather.k, buses: this.transit.buses.length, riders: this.agents.stats.riding, heavyRoads: (() => { let n = 0; const l = this.sim.flowM.load; for (let i = 0; i < l.length; i++) if (l[i] > 1.1) n++; return n; })(),
       grant: s.grant || Math.round(Math.max(0, 300 * (1 - s.pop / 1200))), streak: s.streak, ordCost: s.ordCost(), disastersLevel: s.disasters,
@@ -574,6 +575,13 @@ export class Game {
     const X = (tx - ty) * 32 * z + this.cam.x, Y = (tx + ty) * 16 * z + this.cam.y;
     return X > -pad && X < W + pad && Y > -pad * 2 && Y < H + pad;
   }
+  // 0.9.19: when the calendar next changes the season, and to which: the pictures for it are made a little before
+  nextSeason() {
+    if (this.seasons === 'off') return null;
+    const d = this.sim.day, m = this.sim.month, left = 30 - (d % 30), cur = SEASON_OF[m];
+    for (let j = 1; j <= 4; j++) { const q = SEASON_OF[(m + j) % 12]; if (q !== cur) return { season: q, days: left + (j - 1) * 30 }; }
+    return null;
+  }
   nextLight() {
     if (this.timeSetting !== 'auto') return null;
     const ph = (this.clock / 180) % 1, cuts = [[0.55, 1], [0.62, 2], [0.9, 1], [1, 0]];
@@ -606,6 +614,7 @@ export class Game {
     this.benchDone = true;
     if (slow && this.quality === 'auto' && !this.fast) { this.fast = true; this.renderer.resize(); this.hooks.quality && this.hooks.quality(); }
   }
+  setSmoothLight(v) { this.smoothLight = !!v; try { localStorage.setItem('skyline.smoothlight', v ? 'on' : 'off'); } catch (e) { /* ignore */ } this.renderer.layerKey = null; }
   setSeasons(v) { this.seasons = v; try { localStorage.setItem('skyline.seasons', v); } catch (e) { /* ignore */ } }
   answerRequest(n) { this.sim.answerRequest(n); this.dirtySave = true; }
   setFps(v) { this.fpsSetting = v; try { localStorage.setItem('skyline.fps', String(v)); } catch (e) { /* ignore */ } }

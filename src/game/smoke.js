@@ -2,14 +2,20 @@
 import { T } from './world.js';
 
 const cache = {};
-function blob(kind) {
-  if (cache[kind]) return cache[kind];
+// 0.9.17: a puff is a small cluster of overlapping soft discs, in three shapes, so a plume reads as smoke and not as a row of round
+// dark dots (which looked like smudges when a plume drifted over water)
+function blob(kind, v) {
+  const key = kind + v; if (cache[key]) return cache[key];
   const c = document.createElement('canvas'); c.width = c.height = 64;
-  const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 2, 32, 32, 31);
-  const rgb = kind === 'steam' ? '246,248,252' : kind === 'night' ? '120,130,160' : '86,88,94';
-  g.addColorStop(0, `rgba(${rgb},.95)`); g.addColorStop(0.55, `rgba(${rgb},.5)`); g.addColorStop(1, `rgba(${rgb},0)`);
-  x.fillStyle = g; x.fillRect(0, 0, 64, 64);
-  return (cache[kind] = c);
+  const x = c.getContext('2d');
+  const rgb = kind === 'steam' ? '246,248,252' : kind === 'night' ? '128,138,168' : '112,114,120';
+  const discs = [[[32, 32, 22], [22, 38, 15], [41, 27, 16], [34, 22, 12]], [[30, 34, 21], [43, 38, 14], [20, 26, 13], [36, 44, 11]], [[34, 31, 20], [24, 24, 14], [42, 40, 15], [26, 42, 11]]][v];
+  for (const [cx, cy, r] of discs) {
+    const g = x.createRadialGradient(cx, cy, 1, cx, cy, r);
+    g.addColorStop(0, `rgba(${rgb},.55)`); g.addColorStop(0.6, `rgba(${rgb},.25)`); g.addColorStop(1, `rgba(${rgb},0)`);
+    x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  }
+  return (cache[key] = c);
 }
 
 // local tile coordinates (x, y) and height h of each chimney; n = puffs in the plume, s = plume size
@@ -27,14 +33,15 @@ export const SMOKE = {
 export function drawSmoke(ctx, list, X, Y, z, t, mode, seed, wind) {
   const night = mode === 2;
   for (const e of list) {
-    const sp = blob(e.steam ? 'steam' : night ? 'night' : 'smoke');
-    const cnt = Math.round(e.n * 1.4);
+    const kind = e.steam ? 'steam' : night ? 'night' : 'smoke';
+    const cnt = Math.round(e.n * 1.7);
     const ox = X + (e.x - e.y) * 32 * z, oy = Y + (e.x + e.y) * 16 * z - e.h * z;
     for (let i = 0; i < cnt; i++) {
       const age = (t * 0.24 + i / cnt + seed) % 1, rise = age * (58 + 26 * e.s) * z, drift = wind * age * (30 + 26 * age) * z;
-      const r = (4.5 + age * 17 * e.s) * z, a = Math.pow(1 - age, 1.25) * (e.steam ? 0.78 : night ? 0.62 : 0.88) * (age < 0.06 ? age / 0.06 : 1);
-      ctx.globalAlpha = a * (e.cold ? 0.55 : 1);
-      ctx.drawImage(sp, ox + drift + Math.sin(age * 8 + i * 1.7 + seed * 5) * 2.2 * z - r, oy - rise - r, r * 2, r * 2);
+      const sp = blob(kind, (i + (seed * 7 | 0)) % 3);
+      const r = (4.5 + age * 20 * e.s) * z, a = Math.pow(1 - age, 1.7) * (e.steam ? 0.62 : night ? 0.5 : 0.62) * (age < 0.08 ? age / 0.08 : 1);
+      ctx.globalAlpha = a * (e.cold ? 0.6 : 1);
+      ctx.drawImage(sp, ox + drift + Math.sin(age * 8 + i * 1.7 + seed * 5) * 2.2 * z - r, oy - rise - r * (0.9 + 0.2 * Math.sin(i * 2.3)), r * 2, r * 2 * (0.9 + 0.2 * Math.cos(i * 1.9)));
     }
   }
   ctx.globalAlpha = 1;

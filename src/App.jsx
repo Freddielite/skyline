@@ -736,6 +736,13 @@ export default function App() {
                 ))}
               </div>
               <p className="hint" style={{ marginTop: 6 }}>Autumn colours from September, frost and bare trees from December.</p>
+              <h3>Day and night light</h3>
+              <div className="seg two">
+                {[[true, 'Smooth (new)'], [false, 'Classic']].map(([v, l]) => (
+                  <button key={l} className={st.smoothLight === v ? 'on' : ''} onClick={() => { g.setSmoothLight(v); setSt(g.stats()); }}>{l}</button>
+                ))}
+              </div>
+              <p className="hint" style={{ marginTop: 6 }}>{st.smoothLight ? 'The light changes gradually from day to dusk to night, with no switching of pictures. Needs the graphics chip.' : 'The old way: three sets of pictures, swapped with a fade.'}</p>
               <div className="seg two" style={{ marginTop: 8 }}>
                 <button className={tilt ? 'on' : ''} disabled={st.fast} onClick={flipTilt}>Lens focus {tilt && !st.fast ? 'on' : 'off'}</button>
                 <button onClick={() => { const el = document.documentElement; if (document.fullscreenElement) document.exitFullscreen && document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen().catch(() => {}); }}>Fullscreen</button>

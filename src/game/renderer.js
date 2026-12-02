@@ -3,7 +3,10 @@ import { rhythm } from './rhythm.js';
 import { LINE_COLS, WALK_R } from './metro.js';
 import { N, T, TERRAIN } from './world.js';
 import { useSeason } from './sprites.js';
-import { makePerson, makeCar, modelOf, PEOPLE } from './figures.js';
+import { makePerson, makeCar, makeBig, modelOf, PEOPLE } from './figures.js';
+import { lightWeights, fixedWeights } from './daylight.js';
+// how each look relates to the day look (the same maths as tint() in util.js): colour * LOOK_A[m] + LOOK_B[m]
+const LOOK_A = [1, 0.64, 0.34], LOOK_B = [[0, 0, 0], [0.16, 0.0866, 0.0383], [0.0362, 0.0673, 0.176]];
 import { TileFx, SFX, tileSeason, seasonIdx, catOf } from './tilefx.js';
 import { SVC_FLAGS, getSeason, spriteBudget, buildingSprite, parkSprite, zoneSprite, terrainSprite, treeSprite, roadSprite, serviceSprite, mip, bridgeUnder, bridgeTop, tilePack, tileAverage } from './sprites.js';
 import { tint } from './util.js';
@@ -101,14 +104,15 @@ export class Renderer {
     return (this.beam = c);
   }
   headlights(ctx, c, z, cx, cy, mode, front) {
-    const k = mode === 2 ? 1 : 0.45, hx = c.px + c.dx * front, hy = c.py + c.dy * front, px = (hx - hy) * 32 * z + cx, py = (hx + hy) * 16 * z + cy;
+    const ux = c.ang !== undefined ? Math.cos(c.ang) : c.dx, uy = c.ang !== undefined ? Math.sin(c.ang) : c.dy;     // 0.9.17: the beam follows the heading round a corner
+    const k = mode === 2 ? 1 : 0.45, hx = c.px + ux * front, hy = c.py + uy * front, px = (hx - hy) * 32 * z + cx, py = (hx + hy) * 16 * z + cy;
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
     if (ctx.gpu && !this.game.fast) {
-      const ang = Math.atan2((c.dx + c.dy) * 16, (c.dx - c.dy) * 32);
+      const ang = Math.atan2((ux + uy) * 16, (ux - uy) * 32);
       ctx.globalAlpha = k; ctx.translate(px, py - 2 * z); ctx.rotate(ang);
       ctx.drawImage(this.beamSprite(), 0, -9 * z, 46 * z, 18 * z);
       ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-      const bx = c.px - c.dx * front * 0.9, by = c.py - c.dy * front * 0.9, qx = (bx - by) * 32 * z + cx, qy = (bx + by) * 16 * z + cy;
+      const bx = c.px - ux * front * 0.9, by = c.py - uy * front * 0.9, qx = (bx - by) * 32 * z + cx, qy = (bx + by) * 16 * z + cy;
       ctx.fillStyle = 'rgba(255,40,30,.55)'; ctx.beginPath(); ctx.ellipse(qx, qy - 2 * z, 2.2 * z, 1.2 * z, 0, 0, 6.3); ctx.fill();   // tail lights
     } else if (mode === 2) ctx.drawImage(this.glowSprite(), px - 18 * z, py - 8 * z, 36 * z, 18 * z);
     ctx.restore();
@@ -143,13 +147,17 @@ export class Renderer {
     // 0.9.1: draw in the light that is on screen. When the game's light changes, this frame is still drawn in the old
     // light and copied (lightFade below), then the new light fades in under the copy instead of cutting.
     if (this.shownFor !== w || this.shownMode === undefined) { this.shownFor = w; this.shownMode = g.mode; this.xf = null; this.lw = null; }
+    this.morph = !!(ctx.setAffine && g.smoothLight !== false);          // 0.9.18: one continuous light (GPU only; Menu can switch it off)
+    if (this.morph) this.lightMorph(g, ctx, performance.now()); else this.mw = null;
     const mode = this.shownMode;
     if (this.fx.world !== w) this.fx.reset(w);
     this.fx.prune(performance.now()); useSeason(SFX.to);
-    const busy = this.fx.busy();                    // fading, bulldozing or a change of season under way: no still view
+    const busy = this.fx.busy() || this.morphing;   // fading, bulldozing, a change of season or of light under way: no still view
     if (this.fxWasBusy && !busy) this.layerKey = null; this.fxWasBusy = busy;
     if (ctx.begin) ctx.begin();
-    this.pk = 0; if (ctx.setTint) ctx.setTint(mode);                // 0.9.8: daytime pictures standing in for this light are tinted on the GPU
+    this.pk = 0;
+    if (this.morph && this.morphing) ctx.setAffine(this.aff[0], this.aff[1]); else { if (ctx.clearAffine) ctx.clearAffine(); if (ctx.setTint) ctx.setTint(mode); }
+    if (ctx.glowK !== undefined) ctx.glowK = this.morph ? this.glowK : 1;                // 0.9.8: daytime pictures standing in for this light are tinted on the GPU
     // new pictures: a little per frame while the map moves, more when it is still (see spriteBudget in sprites.js)
     const camKey = `${g.cam.x | 0},${g.cam.y | 0},${g.cam.zoom}`;
     if (camKey !== this.camKey) { this.camKey = camKey; this.stillF = 0; } else this.stillF = (this.stillF || 0) + 1;
@@ -166,12 +174,15 @@ export class Renderer {
     // ground pass: one continuous water surface, then land, roads and empty lots on top
     if (this.shoreFor !== w) this.shoreMask(w);
     const zd = z * this.dpr, lvl = zd <= 0.5 ? 2 : zd <= 1 ? 1 : 0;      // smaller sprite copies when zoomed out
+    this.lvlLast = lvl;
     const hi = zd > 2.2 && !g.fast;                                        // close up: sharper copies of buildings
     { // wet roads after rain (dry slowly), and windows that light up one by one after dark and go out late at night
       const now = performance.now(), dt = Math.min(0.2, ((now - (this.wetT || now)) / 1000)); this.wetT = now;
       this.bladePh = ((this.bladePh || 0) + dt * 1.8 * (0.2 + (g.sim.windK ?? 0.6) * 1.2)) % 6283;   // turbines turn with the wind (0.9.0)
       const rain = g.ambient.weather.k, want = rain > 0.15 ? Math.min(0.75, rain) : 0; this.rainK = rain;
       this.wet = (this.wet || 0) + (want - (this.wet || 0)) * Math.min(1, dt * (want > (this.wet || 0) ? 0.5 : 0.025));
+      const wantP = rain > 0.2 && getSeason() !== 2 ? Math.min(1, rain * 1.4) : 0;           // 0.9.19: puddles collect while it rains and dry out slowly
+      this.pud = (this.pud || 0) + (wantP - (this.pud || 0)) * Math.min(1, dt * (wantP > (this.pud || 0) ? 0.2 : 0.012));
       const ph = (g.clock / 180) % 1;
       this.litFrac = g.timeSetting !== 'auto' ? 1 : ph < 0.62 || ph > 0.9 ? 1 : ph < 0.67 ? 0.2 + (ph - 0.62) / 0.05 * 0.8 : ph > 0.84 ? 1 - (ph - 0.84) / 0.06 * 0.5 : 1;
       // 0.8.11: each kind of building keeps its own hours after dark (rhythm.js): homes light up through the evening and go
@@ -201,6 +212,12 @@ export class Renderer {
       this.groundTile(ctx, w, x, y, X, Y, z, mode, lvl);
       { const i = y * N + x; this.fx.gnd(i, this.gK, this.gS1, this.gS2); if (this.fx.gGhosts.size) this.fx.drawGround(ctx, i, X, Y, z, lvl); }   // 0.9.2: the old ground fades out
       if (this.wet > 0.03 && w.kind[y * N + x] === T.ROAD && w.terrain[y * N + x] !== TERRAIN.WATER) { ctx.globalAlpha = this.wet; ctx.drawImage(this.wetSprite(mode), X - 32 * z, Y, 64 * z, 32 * z); ctx.globalAlpha = 1; }
+      if (this.pud > 0.06 && w.kind[y * N + x] === T.ROAD && w.terrain[y * N + x] !== TERRAIN.WATER) {      // 0.9.19: puddles on the road
+        const hh = hash(x, y, 37); if (hh < 0.42) {
+          const ox = (hash(x, y, 38) - 0.5) * 26, oy = (hash(x, y, 39) - 0.5) * 9, v = (hh * 7 | 0) % 3, a = Math.min(1, this.pud * 1.25) * (0.55 + 0.45 * hash(x, y, 40));
+          ctx.globalAlpha = a; ctx.drawImage(this.puddleSprite(mode, v), X - 16 * z + ox * z, Y + 16 * z - 6 * z + oy * z, 32 * z, 12 * z); ctx.globalAlpha = 1;
+        }
+      }
       const zb = this.zebra ? this.zebra[y * N + x] : 0;
       if (zb) for (let s2 = 0; s2 < 4; s2++) if (zb & (1 << s2)) ctx.drawImage(this.zebraSprite(s2, mode), X - 32 * z, Y, 64 * z, 32 * z);
     } }
@@ -375,6 +392,7 @@ export class Renderer {
     if (z >= 0.45 && !g.fast && g.ships) this.gulls(ctx, g, z, cx, cy, t, mode);
     if (g.disasters.tornado) this.tornado(ctx, g.disasters.tornado, z, cx, cy, t, mode);
     if (g.disasters.ufo) this.ufo(ctx, g.disasters.ufo, z, cx, cy, t, mode);
+    if (ctx.worldTint) ctx.worldTint(false);
     this.lightFade(ctx, g, z, cx, cy);
     if (g.overlay) this.overlay(ctx, g, z, cx, cy);
     for (const b of badges) this.badge(ctx, b[0], b[1] - Math.sin(t * 3 + b[0]) * 1.5 * z, z, b[2]);
@@ -395,7 +413,7 @@ export class Renderer {
       if (rg) { const X = (rg.x - rg.y) * 32 * z + cx, Y = (rg.x + rg.y) * 16 * z + cy; ctx.strokeStyle = 'rgba(242,184,75,.9)'; ctx.lineWidth = 2 * z; ctx.setLineDash([6 * z, 5 * z]); ctx.beginPath(); ctx.ellipse(X, Y, 45.25 * rg.r * z, 22.6 * rg.r * z, 0, 0, 6.3); ctx.stroke(); ctx.setLineDash([]); }
     }
     this.weather(ctx, g, t, mode);
-    if (!g.fast) { this.mist(ctx, g, w, z, cx, cy, t); this.grade(ctx, mode, g); }
+    if (!g.fast) { this.clouds(ctx, g, z, cx, cy, t, mode); this.mist(ctx, g, w, z, cx, cy, t); this.grade(ctx, mode, g); }
     this.vignette(ctx, mode);
     { // the water for the coming light, a few rows a frame, so it switches together with the land instead of a moment later
       const nl = g.nextLight && g.nextLight();
@@ -403,14 +421,27 @@ export class Renderer {
     }
     if (still || this.stillF > 3 || (g.nextLight && g.nextLight())) {      // 0.9.8: also while the map moves, shortly before a change; get pictures ready; shortly before the light changes, for the coming light
       const nl = g.nextLight && g.nextLight();
-      if (nl && nl.in < 24 * Math.max(1, g.speed || 1) && nl.mode !== mode && (this.warmDone === `${mode},${lvl}` || !still)) this.warm(g, w, nl.mode, lvl, z, true);
+      if (this.morph && this.pend !== undefined && this.pend !== mode) { this.warm(g, w, this.pend, lvl, z, true); if (this.wtex && !this.wtex[this.pend] && this.waterRegions && this.waterRegions.length) this.waterTex(this.pend); }
+      else if (nl && nl.in < 24 * Math.max(1, g.speed || 1) && nl.mode !== mode && (this.warmDone === `${mode},${lvl}` || !still)) this.warm(g, w, nl.mode, lvl, z, true);
+      else if (this.warmDone === `${mode},${lvl}` && this.warmSeason(g, w, mode, lvl, z)) { /* the coming season's pictures are being made */ }
       else if (still) this.warm(g, w, mode, lvl, z);
     }
     if (ctx.end) ctx.end();
   }
+  // 0.9.19: shortly before the calendar turns the season, make its pictures (trees, parks, buildings) around the view, so that when the change
+  // sweeps across the map every tile switches to a picture that is ready, instead of popping in late. Returns true while it has work.
+  warmSeason(g, w, mode, lvl, z) {
+    const ns = g.nextSeason && g.nextSeason(); if (!ns || SFX.active || ns.days > 24 * Math.max(1, g.speed || 1)) return false;
+    const key = `${ns.season},${mode},${lvl}`; if (this.seasonDone === key) return false;
+    const keep = getSeason(); useSeason(ns.season);
+    this.tagDone = false;
+    try { this.warm(g, w, mode, lvl, z, true, 'season'); } finally { useSeason(keep); }
+    if (this.tagDone) { this.seasonDone = key; this.tagDone = false; return false; }
+    return true;
+  }
   // While the map is still, get the pictures around the view ready (made and sent to the GPU) a few at a time,
   // so that dragging the map later shows them at once instead of making them mid-drag.
-  warm(g, w, mode, lvl, z, ahead) {
+  warm(g, w, mode, lvl, z, ahead, tag) {
     const t0 = performance.now(), W = this.W, H = this.H, cx = g.cam.x, cy = g.cam.y, ctx = this.ctx;
     if (ahead) spriteBudget.left = Math.max(spriteBudget.left, this.stillF > 6 ? 4 : 2);      // the coming light: a few pictures every frame
     const inv = (X, Y) => { const u = (X - cx) / (32 * z), v = (Y - cy) / (16 * z); return [(u + v) / 2, (v - u) / 2]; };
@@ -418,9 +449,9 @@ export class Renderer {
     const x0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[0])))), x1 = Math.min(N - 1, Math.ceil(Math.max(...cs.map((c) => c[0]))));
     const y0 = Math.max(0, Math.floor(Math.min(...cs.map((c) => c[1])))), y1 = Math.min(N - 1, Math.ceil(Math.max(...cs.map((c) => c[1]))));
     const span = (x1 - x0 + 1) * (y1 - y0 + 1); if (span <= 0) return;
-    const key = `${x0},${y0},${x1},${y1},${mode},${lvl}`;
+    const key = `${x0},${y0},${x1},${y1},${mode},${lvl},${tag || ''}`;
     if (key !== this.warmKey) { this.warmKey = key; this.warmI = 0; }
-    if (this.warmI >= span) { if (!ahead) this.warmDone = `${mode},${lvl}`; return; }
+    if (this.warmI >= span) { if (!ahead) this.warmDone = `${mode},${lvl}`; else if (!tag) this.aheadDone = `${mode},${lvl}`; else this.tagDone = true; return; }
     const send = (sp) => { if (sp && ctx.entry && ctx.canWarm()) ctx.entry(sp.c); };
     while (this.warmI < span && performance.now() - t0 < 1.5 && spriteBudget.left > 0) {
       const x = x0 + (this.warmI % (x1 - x0 + 1)), y = y0 + Math.floor(this.warmI / (x1 - x0 + 1)); this.warmI++;
@@ -453,7 +484,7 @@ export class Renderer {
       }
     }
     const gv = this.gc ? (this.gc._v | 0) + (this.gJob ? 1e6 : 0) : 0;
-    return `${h},${cx | 0},${cy | 0},${z},${mode},${getSeason()},${g.fast ? 1 : 0},${W},${H},${this.dpr},${hi ? 1 : 0},${lvl},${sim.flowM.version},${sim.trackVer},${this.zebraV | 0},${Math.round((this.wet || 0) * 20)},${gv},${w.seed},${this.rhySig || ''}`;
+    return `${h},${cx | 0},${cy | 0},${z},${mode},${getSeason()},${g.fast ? 1 : 0},${W},${H},${this.dpr},${hi ? 1 : 0},${lvl},${sim.flowM.version},${sim.trackVer},${this.zebraV | 0},${Math.round((this.wet || 0) * 20)},${Math.round((this.pud || 0) * 10)},${gv},${w.seed},${this.rhySig || ''}`;
   }
   // The live pass over the still layer, in painter order: what moves (or animates) on each tile, then the still
   // pictures of later tiles that stand in front of it, so a car behind a tower stays hidden behind it.
@@ -597,7 +628,8 @@ export class Renderer {
   // until the sun is up, thinner in rain. Off on Smooth.
   mist(ctx, g, w, z, cx, cy, t) {
     if (g.timeSetting !== 'auto') return;
-    const ph = (g.clock / 180) % 1, m = (ph < 0.14 ? 1 - ph / 0.14 : ph > 0.94 ? (ph - 0.94) / 0.06 : 0) * (1 - Math.min(0.8, g.ambient.weather.k));
+    const ph = (g.clock / 180) % 1, sf = [0.55, 1.25, 1.7, 1.0][getSeason()];      // 0.9.19: fog hangs longer and thicker on cold mornings, hardly at all in summer
+    const m = Math.min(1.4, (ph < 0.2 * sf ** 0.5 ? 1 - ph / (0.2 * sf ** 0.5) : ph > 0.94 ? (ph - 0.94) / 0.06 : 0) * sf) * (1 - Math.min(0.8, g.ambient.weather.k));
     if (m <= 0.02) return;
     const W = this.W, H = this.H;
     ctx.fillStyle = `rgba(226,232,238,${(0.16 * m).toFixed(3)})`; ctx.fillRect(0, 0, W, H);
@@ -683,10 +715,44 @@ export class Renderer {
       }
     }
   }
+  // ---------- one continuous light (0.9.18) ----------
+  // Before, day, dusk and night were three sets of pictures swapped one for another with a fade between them. Now the look
+  // being drawn (shownMode) stays put while the light changes, and the graphics chip transforms it, continuously, toward what the
+  // clock calls for: colour * A + B, the same maths that makes a dusk or night picture from a day one (LOOK_A, LOOK_B). Nothing
+  // is swapped, so nothing stalls or pops. The look drawn only changes when the light is wholly one of the three: to a darker look at
+  // once (a picture not made yet is drawn from its daytime one, tinted the same way), to a lighter one when its pictures are ready.
+  lightMorph(g, ctx, now) {
+    const dt = Math.min(0.2, (now - (this.mAt || now)) / 1000); this.mAt = now;
+    const tw = g.timeSetting === 'auto' ? lightWeights((g.clock / 180) % 1) : fixedWeights(g.mode);
+    let dom = 0; for (let i = 1; i < 3; i++) if (tw[i] > tw[dom]) dom = i;
+    if (!this.mw || this.mwFor !== this.shownFor) { this.mw = tw.slice(); this.mwFor = this.shownFor; this.shownMode = dom; this.artWant = dom; this.xf = null; this.pend = undefined; }
+    if (g.timeSetting === 'auto') this.mw = tw.slice();
+    else { const k = 1 - Math.exp(-dt / 0.7); for (let i = 0; i < 3; i++) this.mw[i] += (tw[i] - this.mw[i]) * k; }       // a chosen light takes about 2.5 s
+    const mw = this.mw; dom = 0; for (let i = 1; i < 3; i++) if (mw[i] > mw[dom]) dom = i;
+    this.artWant = this.shownMode;
+    if (mw[dom] > 0.985 && dom !== this.shownMode) {
+      if (LOOK_A[dom] < LOOK_A[this.shownMode]) { this.artWant = dom; this.pend = undefined; }                       // darker: at once
+      else {                                                                                                          // lighter: when its pictures are ready
+        if (this.pend !== dom) { this.pend = dom; this.pendAt = now; }
+        if (this.aheadDone === `${dom},${this.lvlLast}` || now - this.pendAt > 8000) { this.artWant = dom; this.pend = undefined; }
+      }
+    } else if (mw[dom] <= 0.985) this.pend = undefined;
+    // the transform from the look drawn to the light wanted: a = Aw / Am, b = Bw - a * Bm
+    const m = this.shownMode; let Aw = 0; const Bw = [0, 0, 0];
+    for (let i = 0; i < 3; i++) { Aw += mw[i] * LOOK_A[i]; for (let c = 0; c < 3; c++) Bw[c] += mw[i] * LOOK_B[i][c]; }
+    const a = Aw / LOOK_A[m], b = Bw.map((v, c) => v - a * LOOK_B[m][c]);
+    this.morphing = Math.abs(a - 1) > 0.004 || b.some((v) => Math.abs(v) > 0.003);
+    this.aff = [[a, a, a], b];
+    // glows (lamps, headlights, lit windows) fade in after the look turns dusk or night, and out as the day returns
+    const since = (now - (this.swapAt || 0)) / 2500;
+    this.glowK = Math.max(0, Math.min(1, since)) * (1 - mw[0]);
+    if (m === 0) this.glowK = 0;
+  }
   // ---------- smooth change of light (0.9.1) ----------
   // How much of day, dusk and night is on screen right now, as three weights adding up to 1. Steady light is one of
   // them; while the light changes they slide from the old to the new over the same time as the picture fades.
   lightW() {
+    if (this.morph && this.mw) return this.mw;
     const one = [0, 0, 0]; one[this.shownMode ?? this.game.mode] = 1;
     const f = this.xf; if (!f) return one;
     const e = f.e; return [0, 1, 2].map((k) => f.from[k] + (one[k] - f.from[k]) * e);
@@ -700,7 +766,7 @@ export class Renderer {
     if (f) {
       // still making pictures for the new light this frame (no time left in the budget)? hold the fade a moment, so
       // they appear under the old light instead of popping in after it has gone (at most 2.5 s)
-      if (spriteBudget.left <= 0 && now - f.born < (ctx.gpu ? 600 : 2500)) f.t0 += now - f.last;   // 0.9.8: on the GPU a missing picture is drawn tinted from its daytime one, so the hold is short
+      if (!this.morph && spriteBudget.left <= 0 && now - f.born < (ctx.gpu ? 600 : 2500)) f.t0 += now - f.last;   // 0.9.8: on the GPU a missing picture is drawn tinted from its daytime one, so the hold is short
       f.last = now;
       const p = Math.min(1, Math.max(0, (now - f.t0) / f.dur)); f.e = p * p * (3 - 2 * p);             // ease in and out
       if (p >= 1) this.xf = null;
@@ -717,8 +783,9 @@ export class Renderer {
         else if (this.snapC) { ctx.save(); ctx.globalAlpha = a; ctx.drawImage(this.snapC, x, y, f.W * k, f.H * k); ctx.restore(); }
       }
     }
-    if (g.mode === this.shownMode) return;
-    const from = this.lightW();                    // a change during a change starts from the blend on screen now
+    const want = this.morph ? this.artWant : g.mode;
+    if (want === undefined || want === this.shownMode) return;
+    const from = this.morph ? [0, 0, 0] : this.lightW();                    // a change during a change starts from the blend on screen now
     let ok = false;
     if (ctx.gpu) ok = ctx.snapTake();
     else {
@@ -728,10 +795,10 @@ export class Renderer {
         this.snapC.getContext('2d').drawImage(cv, 0, 0); ok = true;
       } catch (e) { ok = false; }
     }
-    this.shownMode = g.mode;
+    this.shownMode = want; this.swapAt = now;
     if (!ok) { this.xf = null; return; }           // no copy: change at once, as before
     // About 4.5 s at normal speed, quicker when time runs faster (dusk is short then); a chosen light takes 2.5 s.
-    const sp = g.speed || 1, dur = g.timeSetting === 'auto' ? Math.max(2200, Math.min(4500, 4500 / sp)) : 2500;
+    const sp = g.speed || 1, dur = this.morph ? 800 : g.timeSetting === 'auto' ? Math.max(2200, Math.min(4500, 4500 / sp)) : 2500;      // 0.9.18: with the continuous light the change of look is only a short dissolve
     this.xf = { t0: now, born: now, last: now, dur, e: 0, from, cx, cy, z, W: this.W, H: this.H };
   }
   // Color grading: aerial haze toward the far (upper) part of the view and a soft sunlight wash.
@@ -838,7 +905,26 @@ export class Renderer {
     }
   }
   bus(ctx, c, z, cx, cy, mode) { try { return this.bus0(ctx, c, z, cx, cy, mode); } catch (e) { this.softErr('bus', e); } }
+  // 0.9.17: buses and lorries are cached pictures too, in 16 directions, so they turn through a corner like the cars; the old
+  // polygon drawing (busOld, truckOld) is the stand-in while a picture is being made
+  bigPic(kind, o, c, mode) {
+    const ang = c.ang !== undefined ? c.ang : Math.atan2(c.dy || 0, c.dx || 1), k = ((Math.round(ang / (Math.PI / 8)) % 16) + 16) % 16;
+    const key = kind + '|' + o.body + '|' + (o.cab || '') + '|' + (o.amb ? 1 : 0) + (o.fire ? 1 : 0) + '|' + k + '|' + mode, cc = this.bigC || (this.bigC = new Map());
+    if (this.bigSt !== mode || cc.size > 300) { this.bigSt = mode; cc.clear(); }
+    let np = cc.get(key);
+    if (!np && spriteBudget.left > 0) { const t0 = performance.now(); np = makeBig(kind, o, k, mode); cc.set(key, np); spriteBudget.left -= performance.now() - t0; spriteBudget.made++; }
+    return np || null;
+  }
+  drawBig(ctx, np, c, z, cx, cy) {
+    const X = (c.px - c.py) * 32 * z + cx, Y = (c.px + c.py) * 16 * z + cy, zd = z * this.dpr, ms = mip(np, zd <= 1 ? 2 : zd <= 2 ? 1 : 0);
+    ctx.drawImage(ms.c, X - ms.ox * z, Y - ms.oy * z, (ms.c.width / ms.S) * z, (ms.c.height / ms.S) * z);
+  }
   bus0(ctx, c, z, cx, cy, mode) {
+    const np = this.bigPic('bus', { body: c.col }, c, mode); if (!np) return this.busOld(ctx, c, z, cx, cy, mode);
+    this.drawBig(ctx, np, c, z, cx, cy);
+    if (mode === 2 || (mode === 1 && ctx.gpu)) this.headlights(ctx, c, z, cx, cy, mode, 0.34);
+  }
+  busOld(ctx, c, z, cx, cy, mode) {
     const P = (x, y, h = 0) => [(x - y) * 32 * z + cx, (x + y) * 16 * z + cy - h * z], d = mode === 2 ? 0.45 : mode === 1 ? 0.85 : 1;
     const sh = (hex, f) => { const h = parseInt(hex.slice(1), 16); return `rgb(${Math.min(255, ((h >> 16) & 255) * f * d) | 0},${Math.min(255, ((h >> 8) & 255) * f * d) | 0},${Math.min(255, (h & 255) * f * d) | 0})`; };
     const poly = (a, f) => { ctx.beginPath(); ctx.moveTo(a[0][0], a[0][1]); for (let i = 1; i < a.length; i++) ctx.lineTo(a[i][0], a[i][1]); ctx.closePath(); ctx.fillStyle = f; ctx.fill(); };
@@ -1127,6 +1213,20 @@ export class Renderer {
     return (this.bench[mode] = c);
   }
   // A wet road: a darker surface with pale streaks of sky reflected in it.
+  // 0.9.19: a puddle: a soft ellipse that reflects the sky of the hour, with a darker rim; three shapes
+  puddleSprite(mode, v) {
+    this.pdS = this.pdS || {}; const key = mode * 3 + v; if (this.pdS[key]) return this.pdS[key];
+    const c = document.createElement('canvas'); c.width = 128; c.height = 48; const x = c.getContext('2d');
+    const rx = [54, 46, 58][v], ry = [17, 18, 14][v], cx = 64, cy = 24;
+    const sky = mode === 2 ? ['rgba(70,84,128,.55)', 'rgba(20,28,56,.5)'] : mode === 1 ? ['rgba(255,196,150,.6)', 'rgba(150,110,110,.5)'] : ['rgba(214,232,248,.62)', 'rgba(120,150,184,.5)'];
+    x.save(); x.translate(cx, cy); x.scale(1, ry / rx);
+    const g = x.createRadialGradient(0, -rx * 0.18, 2, 0, 0, rx); g.addColorStop(0, sky[0]); g.addColorStop(0.72, sky[1]); g.addColorStop(1, mode === 2 ? 'rgba(6,10,22,.0)' : 'rgba(40,52,72,.0)');
+    x.fillStyle = g; x.beginPath(); x.arc(0, 0, rx, 0, 6.3); x.fill();
+    x.lineWidth = 3; x.strokeStyle = mode === 2 ? 'rgba(8,12,26,.35)' : 'rgba(46,58,80,.28)'; x.beginPath(); x.arc(0, 0, rx * 0.96, 0, 6.3); x.stroke();
+    x.restore();
+    if (mode === 2) { x.fillStyle = 'rgba(255,214,150,.22)'; x.beginPath(); x.ellipse(cx - 12, cy - 3, 14, 2.4, 0, 0, 6.3); x.fill(); }          // a lamp's glow in it
+    return (this.pdS[key] = c);
+  }
   wetSprite(mode) {
     this.wetS = this.wetS || []; if (this.wetS[mode]) return this.wetS[mode];
     const c = document.createElement('canvas'); c.width = 128; c.height = 64; const x = c.getContext('2d');
@@ -1184,14 +1284,23 @@ export class Renderer {
       }
     }
   }
+  // 0.9.19: shadows of clouds drifting over the city: soft, irregular patches (they were flat ellipses and not drawn at all)
   clouds(ctx, g, z, cx, cy, t, mode) {
-    const k = g.ambient.weather.k, a = (mode === 0 ? 0.075 : mode === 1 ? 0.06 : 0.03) + k * 0.05;
-    ctx.save(); ctx.fillStyle = `rgba(8,22,40,${a})`;
-    for (let i = 0; i < 6; i++) {
-      const wx = (((i * 37 + t * 0.32) % (N + 40)) - 20), wy = (i * 29.7 + Math.sin(i) * 8) % N, X = (wx - wy) * 32 * z + cx, Y = (wx + wy) * 16 * z + cy;
-      ctx.beginPath(); ctx.ellipse(X, Y, (170 + i * 26) * z, (66 + i * 8) * z, 0, 0, 6.3); ctx.fill();
+    if (mode === 2 || z < 0.3) return;
+    const k = g.ambient.weather.k, a = (mode === 0 ? 0.3 : 0.2) * (0.55 + 0.9 * Math.min(1, k * 1.5 + (getSeason() === 2 ? 0.2 : 0)));
+    let sp = this.cloudS; if (!sp) {
+      sp = this.cloudS = document.createElement('canvas'); sp.width = 256; sp.height = 128; const x = sp.getContext('2d');
+      for (const [px, py, r] of [[128, 64, 60], [86, 70, 40], [170, 58, 44], [120, 40, 34], [150, 86, 36], [66, 54, 28], [190, 76, 30]]) {
+        const gr = x.createRadialGradient(px, py, 2, px, py, r); gr.addColorStop(0, 'rgba(14,28,50,.5)'); gr.addColorStop(0.6, 'rgba(14,28,50,.26)'); gr.addColorStop(1, 'rgba(14,28,50,0)'); x.fillStyle = gr; x.fillRect(0, 0, 256, 128);
+      }
     }
-    ctx.restore();
+    ctx.globalAlpha = a;
+    for (let i = 0; i < 7; i++) {
+      const wx = (((i * 37 + t * 0.32) % (N + 60)) - 30), wy = (i * 29.7 + Math.sin(i * 1.7) * 9) % N, X = (wx - wy) * 32 * z + cx, Y = (wx + wy) * 16 * z + cy, r = (210 + i * 30) * z;
+      if (X < -r || X > this.W + r || Y < -r || Y > this.H + r) continue;
+      ctx.drawImage(sp, X - r, Y - r * 0.5, r * 2, r);
+    }
+    ctx.globalAlpha = 1;
   }
   neon(ctx, list, z, t) {
     ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -1397,6 +1506,14 @@ export class Renderer {
   }
   truck(ctx, c, z, cx, cy, mode, now) { try { return this.truck0(ctx, c, z, cx, cy, mode, now); } catch (e) { this.softErr('truck', e); } }
   truck0(ctx, c, z, cx, cy, mode, now) {
+    const np = this.bigPic('truck', { body: c.body || (c.fire ? '#cf3a2e' : '#3f8f5a'), cab: c.cab || '#f1f1ee', amb: !!c.amb, fire: !!c.fire }, c, mode);
+    if (!np) return this.truckOld(ctx, c, z, cx, cy, mode, now);
+    this.drawBig(ctx, np, c, z, cx, cy);
+    const ux = c.ang !== undefined ? Math.cos(c.ang) : c.dx, uy = c.ang !== undefined ? Math.sin(c.ang) : c.dy;
+    if ((c.fire && !c.quiet) || c.siren) { const p = [((c.px + ux * 0.16) - (c.py + uy * 0.16)) * 32 * z + cx, ((c.px + ux * 0.16) + (c.py + uy * 0.16)) * 16 * z + cy - 8 * z]; this.beacon(ctx, p[0], p[1], z, now); }
+    if (mode === 2 || (mode === 1 && ctx.gpu)) this.headlights(ctx, c, z, cx, cy, mode, 0.32);
+  }
+  truckOld(ctx, c, z, cx, cy, mode, now) {
     const P = (x, y, h = 0) => [(x - y) * 32 * z + cx, (x + y) * 16 * z + cy - h * z];
     const d = mode === 2 ? 0.45 : mode === 1 ? 0.85 : 1;
     const sh = (hex, f) => { const h = parseInt(hex.slice(1), 16); return `rgb(${Math.min(255, ((h >> 16) & 255) * f * d) | 0},${Math.min(255, ((h >> 8) & 255) * f * d) | 0},${Math.min(255, (h & 255) * f * d) | 0})`; };
@@ -1741,8 +1858,9 @@ export class Renderer {
     ctx.save(); ctx.imageSmoothingEnabled = true;
     ctx.setTransform(d * 32 * z, d * 16 * z, -d * 32 * z, d * 16 * z, d * cx, d * cy);     // one unit = one tile
     if (ctx.gpu) {                                            // GPU: waves and twinkling glints are drawn by the water shader
-      const sun = SUN[mode];
-      ctx.setLight(t, sun[0], sun[1], sun[2], z * d >= 0.45 ? sun[3] : 0, N, SKY[mode]);
+      const mixT = (T) => { if (!this.morph || !this.mw) return T[mode]; const r = [0, 0, 0, 0]; for (let k = 0; k < 3; k++) for (let n = 0; n < 4; n++) r[n] += T[k][n] * this.mw[k]; return r; };     // 0.9.18: the water's sun and sky follow the continuous light
+      const sun = mixT(SUN);
+      ctx.setLight(t, sun[0], sun[1], sun[2], z * d >= 0.45 ? sun[3] : 0, N, mixT(SKY));
       ctx.fx = 16;
       for (const [x, y, rw, rh] of rects) ctx.drawImage(tex, x * WQ, y * WQ, rw * WQ, rh * WQ, x, y, rw, rh);
       ctx.fx = 0; ctx.restore(); return;
@@ -1976,6 +2094,10 @@ export class Renderer {
     ctx.drawImage(sp.c, X - sp.ox * z, Y - sp.oy * z, (sp.c.width / sp.S) * z, (sp.c.height / sp.S) * z);
     if (fade) ctx.globalAlpha = 1;
     if (c.siren) this.beacon(ctx, X, Y - 9 * z, z * 0.8, performance.now() / 1000);
+    if (c.crash && Math.floor(performance.now() / 416) % 2) {                              // 0.9.17: hazard lights on a crashed car (they were only coded for lorries before, where they never showed)
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; const gl = ctx.createRadialGradient(X, Y - 5 * z, 0, X, Y - 5 * z, 8 * z); gl.addColorStop(0, 'rgba(255,170,40,.95)'); gl.addColorStop(1, 'rgba(255,170,40,0)');
+      ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(X, Y - 5 * z, 8 * z, 0, 6.3); ctx.fill(); ctx.restore();
+    }
     if (mode === 2 || (mode === 1 && ctx.gpu)) this.headlights(ctx, c, z, cx, cy, mode, 0.2);
   }
 

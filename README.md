@@ -411,6 +411,18 @@ Graphics and sound
 
 - **0.7.2:** no shadows anywhere; smarter junctions (lights only where busy roads meet, give-way lines elsewhere, longer green for the busier road); tap a road to see where its trips come from and go to, with a map view; advisors name the worst bottlenecks with Show on map; cars and buses really wait at red lights; jams no longer flicker on and off. Fixed buildings going without power, water or garbage collection while the city had plenty: they now use the best line, pipe or landfill in reach, and the advisors and top chip say why when supply still doesn't reach them.
 
+## 0.9.19: smoother seasons and weather you can see
+
+A new season now arrives as a wave sweeping across the city, with each tile dissolving gently, and its pictures are made ahead of time so nothing pops in late. Rain leaves puddles on the roads that reflect the sky and dry out slowly, clouds cast soft shadows that drift over the city, and fog hangs longer and thicker on cold autumn and winter mornings.
+
+## 0.9.18: a light that changes smoothly
+
+Day turns into dusk and night gradually, like a real sunset, with no switching of pictures: the whole city warms, dims and cools together, lamps, headlights and windows come on afterwards, and nothing stalls or pops in while you pan. It needs the graphics chip. In Menu, Day and night light, you can go back to the old way (Classic) at any time.
+
+## 0.9.17: smoke that looks like smoke, and buses and lorries that turn
+
+Chimney smoke is now soft, irregular plumes instead of rows of dark dots (they looked like stains on the water). Buses, ambulances, fire engines and lorries turn smoothly through corners like the cars, with wheels, windows and lights, and their headlights follow the turn. Crashed cars now show their hazard lights.
+
 ## 0.9.16: no more half-drawn frames, and the right clothes for the season
 
 A drawing error can no longer cut a frame in half or leave a half-built picture on screen, and errors are recorded so they can be read with adb. People now dress for the season correctly (coats in winter, shorts in summer).

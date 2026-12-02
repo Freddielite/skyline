@@ -179,3 +179,61 @@ export function makeCar(model, col, k, mode, kind) {
   for (const [pts, f] of polys) { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); g.fillStyle = f; g.fill(); }
   return { c, ox: ox2, oy: oy2, S: CS };
 }
+
+// ---------------------------------------------------------------- buses and lorries
+// kind 'bus' (o.body = the line colour) or 'truck' (o.body, o.cab; o.amb an ambulance, o.fire a fire engine); k = 0..15 as for cars.
+export function makeBig(kind, o, k, mode) {
+  const d = dim(mode), th = k * Math.PI / (ANGLES / 2), fx = Math.cos(th), fy = Math.sin(th), rx = -fy, ry = fx, vis = (nx, ny) => nx + ny > 0.001;
+  const P = (px, py, h = 0) => [(px - py) * 32, (px + py) * 16 - h];
+  const polys = [], quad = (a, b, c, e, fill) => polys.push([[a, b, c, e], fill]);
+  const at = (a, b) => [fx * a + rx * b, fy * a + ry * b];
+  const prism = (a0, l2, w2, h0, h1, colr, topCol) => {
+    const c = [at(a0 - l2, -w2), at(a0 + l2, -w2), at(a0 + l2, w2), at(a0 - l2, w2)], ns = [[-rx, -ry], [fx, fy], [rx, ry], [-fx, -fy]];
+    for (let e = 0; e < 4; e++) {
+      const [nx, ny] = ns[e]; if (!vis(nx, ny)) continue;
+      const u = c[e], v = c[(e + 1) % 4], f = Math.max(0.7, Math.min(1, 0.88 + 0.12 * (ny - nx)));
+      quad(P(u[0], u[1], h0), P(v[0], v[1], h0), P(v[0], v[1], h1), P(u[0], u[1], h1), shade(colr, f, d));
+    }
+    quad(P(c[0][0], c[0][1], h1), P(c[1][0], c[1][1], h1), P(c[2][0], c[2][1], h1), P(c[3][0], c[3][1], h1), shade(topCol || colr, topCol ? 1 : 1.1, d));
+  };
+  const patch = (n, a, b, wa, g0, g1, colr, across) => {
+    if (!vis(n[0], n[1])) return;
+    const c = at(a, b), tx = across ? rx : fx, ty = across ? ry : fy;
+    quad(P(c[0] - tx * wa, c[1] - ty * wa, g0), P(c[0] + tx * wa, c[1] + ty * wa, g0), P(c[0] + tx * wa, c[1] + ty * wa, g1), P(c[0] - tx * wa, c[1] - ty * wa, g1), colr);
+  };
+  const F = [fx, fy], B = [-fx, -fy], sides = [[rx, ry, 1], [-rx, -ry, -1]];
+  const wheels = (list, hw, rad) => {
+    for (const [nx, ny, sg] of sides) { if (!vis(nx, ny)) continue; for (const a of list) {
+      const c = at(a, sg * hw), w1 = [], w2 = []; for (let q = 0; q < 12; q++) { const t = q / 12 * 6.2832, u = Math.cos(t) * 0.04; w1.push(P(c[0] + fx * u, c[1] + fy * u, rad + Math.sin(t) * rad)); w2.push(P(c[0] + fx * u * 0.4, c[1] + fy * u * 0.4, rad + Math.sin(t) * rad * 0.4)); }
+      polys.push([w1, shade('#16181d', 1, d)]); polys.push([w2, shade('#8a8f98', 1, d)]);
+    } }
+  };
+  const lamps = (aFront, aRear, hw, g0, g1) => {
+    for (const [n, a, front] of [[F, aFront, true], [B, aRear, false]]) for (const b of [-0.66 * hw, 0.66 * hw]) patch(n, a, b, 0.02, g0, g1, front ? (mode === 2 ? '#fff6c8' : shade('#fff2b8', 1, d)) : (mode === 2 ? '#ff4a3d' : shade('#e8312a', 1, d)), true);
+  };
+  if (kind === 'bus') {
+    const hl = 0.32, hw = 0.095, col = o.body || '#3b82c4', win = mode === 2 ? '#ffe9a8' : '#cfe6f3';
+    { const pts = []; for (let q = 0; q < 16; q++) { const a = q / 16 * 6.2832, p2 = at(Math.cos(a) * (hl + 0.05), Math.sin(a) * (hw + 0.05)); pts.push(P(p2[0], p2[1], 0)); } polys.push([pts, 'rgba(0,0,0,0.2)']); }
+    prism(0, hl, hw, 1, 10.5, col, '#dfe3e8');
+    for (const [nx, ny, sg] of sides) { patch([nx, ny], -0.04, sg * hw, hl * 0.84, 5, 9.4, shade(win, 1, mode === 2 ? 1 : d), false); patch([nx, ny], hl * 0.62, sg * hw, 0.045, 1.6, 8.6, shade(col, 0.55, d), false); }
+    patch(F, hl, 0, hw * 0.82, 4.6, 9.4, shade('#1f2c38', 1, d), true); patch(B, -hl, 0, hw * 0.7, 5.6, 9.2, shade('#1f2c38', 1, d), true);
+    patch(F, hl, 0, hw * 0.95, 1, 1.9, shade('#2a2c32', 1, d), true); patch(B, -hl, 0, hw * 0.95, 1, 1.9, shade('#2a2c32', 1, d), true);
+    wheels([0.6 * hl, -0.5 * hl], hw, 1.4); lamps(hl, -hl, hw, 2.3, 3.6);
+  } else {
+    const hw = 0.085, body = o.body || (o.fire ? '#cf3a2e' : '#3f8f5a'), cab = o.cab || '#f1f1ee', glass = shade('#1f2c38', 1, d);
+    { const pts = []; for (let q = 0; q < 16; q++) { const a = q / 16 * 6.2832, p2 = at(-0.01 + Math.cos(a) * 0.3, Math.sin(a) * (hw + 0.05)); pts.push(P(p2[0], p2[1], 0)); } polys.push([pts, 'rgba(0,0,0,0.2)']); }
+    prism(-0.07, 0.15, hw, 1, 8, body);                                         // the load or the body
+    if (o.amb) for (const [nx, ny, sg] of sides) patch([nx, ny], -0.07, sg * hw, 0.14, 3.6, 5, shade('#d9312a', 1, d), false);
+    if (o.fire) prism(-0.07, 0.13, 0.022, 8, 8.9, '#cfd4da');                   // a ladder on the roof
+    prism(0.18, 0.07, hw, 1, 6, cab);                                           // the cab
+    for (const [nx, ny, sg] of sides) patch([nx, ny], 0.18, sg * hw, 0.05, 3.2, 5.4, glass, false);
+    patch(F, 0.25, 0, hw * 0.8, 3.2, 5.4, glass, true);
+    patch(F, 0.25, 0, hw * 0.95, 1, 1.9, shade('#2a2c32', 1, d), true); patch(B, -0.22, 0, hw * 0.95, 1, 1.9, shade('#2a2c32', 1, d), true);
+    wheels([0.2, -0.02, -0.17], hw, 1.3); lamps(0.25, -0.22, hw, 2, 3);
+  }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const [pts] of polys) for (const [px, py] of pts) { x0 = Math.min(x0, px); y0 = Math.min(y0, py); x1 = Math.max(x1, px); y1 = Math.max(y1, py); }
+  const ox2 = 1 - x0, oy2 = 1 - y0, c = mk((x1 - x0 + 2) * CS, (y1 - y0 + 2) * CS), g = c.getContext('2d'); g.scale(CS, CS); g.translate(ox2, oy2);
+  for (const [pts, f] of polys) { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); g.closePath(); g.fillStyle = f; g.fill(); }
+  return { c, ox: ox2, oy: oy2, S: CS };
+}
